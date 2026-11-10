@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "amd_halo_dashboard",
+  "project_id": "f77953e8-81bd-473f-aa66-14296462de23"
+}
