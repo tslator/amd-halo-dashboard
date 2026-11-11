@@ -16,13 +16,23 @@ to `/etc/systemd` and `/etc/nginx`, and reloads services.
 curl -fsSL https://raw.githubusercontent.com/tslator/amd-halo-dashboard/HEAD/install.sh | sudo bash
 ```
 
-> **Private repo note:** `raw.githubusercontent.com` requires anonymous
-> read access. While the repo is private, either fetch the script with
-> authenticated tooling first —
-> `gh api repos/tslator/amd-halo-dashboard/contents/install.sh --jq .content | base64 -d | sudo bash`
-> — or make the repo public. The app clone in the installer also needs
-> read access on the target (e.g. `gh auth login` as root, or a
-> `REPO_URL` pointing at an authenticated mirror).
+> **Private repo note:** `raw.githubusercontent.com` returns 404 for
+> anonymous access to a private repo, and the installer's `git clone`
+> runs as root (which has no GitHub credentials). With `gh` logged in
+> as the invoking user, both are solved in one command:
+>
+> ```bash
+> TOKEN=$(gh auth token)
+> curl -fsSL -H "Authorization: token ${TOKEN}" \
+>   https://raw.githubusercontent.com/tslator/amd-halo-dashboard/HEAD/install.sh \
+>   | sudo REPO_URL="https://x-access-token:${TOKEN}@github.com/tslator/amd-halo-dashboard.git" bash -s -- --version v0.1.0
+> ```
+>
+> (`REPO_URL` is a documented env override the installer uses for its
+> clone; the token passes through `sudo` as a command-line assignment.
+> Beware the token in shell history — prefix a space with
+> `HISTCONTROL=ignorespace`.) Alternatively make the repo public and
+> the plain one-liner above works unchanged.
 
 ## Install a pinned version
 
@@ -58,8 +68,18 @@ sudo bash install.sh     # then run
 
 **Prerequisites** (installer fails with instructions if missing):
 `git`, `curl`, `rsync`, `nginx`, systemd, and
-[`uv`](https://astral.sh/uv) — install uv first with
-`curl -fsSL https://astral.sh/uv/install.sh | sh` if it is absent.
+[`uv`](https://astral.sh/uv). Install uv **system-wide** first — the
+installer runs as root, and a per-user uv under `~/.local/bin` is not
+on root's PATH:
+
+```bash
+curl -fsSL https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin sh
+```
+
+(The `UV_INSTALL_DIR` override matters: plain `curl ... | sudo sh`
+keeps `HOME=/home/<you>`, so the uv installer's default would land in
+your home directory instead of `/usr/local/bin`.)
+
 Python ≥ 3.12 is resolved by uv (downloaded if not present).
 
 ## What the installer guarantees

@@ -90,8 +90,10 @@ systemctl --version >/dev/null 2>&1 || die "systemd is required (systemctl not f
 
 if ! command -v uv >/dev/null 2>&1; then
   die "uv is required but was not found.
-       Install it:  curl -fsSL https://astral.sh/uv/install.sh | sh
-       (or: pipx install uv / your distro package), then re-run this installer."
+       Install it system-wide (this installer runs as root, so a per-user
+       uv under ~/.local/bin will not be on PATH):
+         curl -fsSL https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin sh
+       Then re-run this installer."
 fi
 
 # Report (non-fatally) what interpreter uv will use; uv sync fetches one if
