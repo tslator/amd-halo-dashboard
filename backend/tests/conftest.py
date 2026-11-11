@@ -1,9 +1,9 @@
-"""Shared pytest setup: make `halo_dashboard` importable, expose fixtures dir."""
+"""Shared pytest setup: expose fixtures dir.
 
-import sys
+`halo_dashboard` is importable because `uv sync` installs the project
+(editable) into the venv — no sys.path manipulation needed.
+"""
+
 from pathlib import Path
-
-BACKEND_DIR = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(BACKEND_DIR))
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"

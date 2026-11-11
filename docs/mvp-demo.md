@@ -8,9 +8,9 @@ contract (decision 5.4). Validated 2026-11-11; raw payloads in
 ## 1. Start the backend (port 8777, localhost-only)
 
 ```bash
-cd ~/projects/amd-halo-dashboard
-backend/.venv/bin/python -m uvicorn halo_dashboard.main:app \
-    --host 127.0.0.1 --port 8777 --app-dir backend
+cd ~/projects/amd-halo-dashboard/backend
+uv run uvicorn halo_dashboard.main:app \
+    --host 127.0.0.1 --port 8777
 ```
 
 Env knobs: `HALO_HALOGEN_BASE_URL` (default `http://amd-halo.local:8080`),
@@ -50,8 +50,8 @@ fill at 5 s cadence within ~15 s of startup.
 python3 -m http.server 19099 --directory . &   # stand-in for Halogen below
 # (or any mock serving /health + /metrics; see docs/evidence fixtures)
 HALO_HALOGEN_BASE_URL=http://127.0.0.1:19099 HALO_DB_PATH=/tmp/degraded.db \
-  backend/.venv/bin/python -m uvicorn halo_dashboard.main:app \
-  --host 127.0.0.1 --port 8778 --app-dir backend
+  (cd backend && uv run uvicorn halo_dashboard.main:app \
+  --host 127.0.0.1 --port 8778)
 curl -s localhost:8778/api/v1/inference        # ok: true
 # kill the mock, wait ~15 s:
 curl -s localhost:8778/api/v1/inference        # ok: false, stale: true,
@@ -77,5 +77,5 @@ stopping the Halogen container (`systemctl --user stop …`).
 ## Tests
 
 ```bash
-backend/.venv/bin/python -m pytest backend/tests -q   # 26 passed
+cd backend && uv run pytest -q   # 26 passed
 ```

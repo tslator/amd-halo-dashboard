@@ -18,14 +18,18 @@ git clone <repo-url> /opt/halo-dashboard
 #   B) or copy from the dev machine (run there, not over SSH):
 #   rsync -a --exclude .git --exclude .venv ./ amd-halo.local:/opt/halo-dashboard/
 cd /opt/halo-dashboard
-python3 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
+uv sync --no-dev --project backend   # creates backend/.venv from backend/uv.lock
 # Optional, only needed to run the tests in section 6:
-backend/.venv/bin/pip install -r backend/requirements-dev.txt
+uv sync --project backend            # includes the dev group (pytest)
 ```
 
-Python 3.12+ (developed on 3.14). No other system deps — the store uses
-stdlib `sqlite3`, the metrics parser is hand-rolled (no prometheus lib).
+Requires [uv](https://docs.astral.sh/uv/) (`curl -LsSf
+https://astral.sh/uv/install.sh | sh` installs to `~/.local/bin`) and
+Python 3.12+ (developed on 3.14; uv can also fetch a managed
+interpreter via `uv python install 3.12`). No other system deps — the
+store uses stdlib `sqlite3`, the metrics parser is hand-rolled (no
+prometheus lib). Dependencies are declared in
+`backend/pyproject.toml` and pinned in `backend/uv.lock`.
 
 ## 2. Configuration (env vars, decision 6.4)
 
@@ -46,7 +50,7 @@ the env file, so every variable above can be overridden there.
 
 ```bash
 cd /opt/halo-dashboard/backend
-.venv/bin/uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
+uv run uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
 ```
 
 ## 4. systemd install
@@ -98,11 +102,11 @@ Expectations:
 
 ## 6. Tests
 
-`pytest` is a dev-only dependency, not in `requirements.txt`; install
-`backend/requirements-dev.txt` (section 1) before running:
+`pytest` is a dev-group dependency (`backend/pyproject.toml`); run
+`uv sync --project backend` (section 1) before running:
 
 ```bash
-backend/.venv/bin/python -m pytest backend/tests -q
+cd backend && uv run pytest -q
 ```
 
 ## 7. Data / maintenance
