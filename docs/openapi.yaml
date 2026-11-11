@@ -174,13 +174,15 @@ components:
         model_file_backed_bytes:
           type: ["integer", "null"]
           description: >
-            smaps_rollup Private_Clean (mmap'd weights). Null when
-            unavailable (engine down or smaps unreadable).
+            smaps_rollup Private_Clean + Shared_Clean (mmap'd weights). Null
+            when unavailable (engine down or smaps unreadable).
         model_anonymous_bytes:
           type: ["integer", "null"]
           description: >
-            smaps_rollup Private_Dirty + Anonymous (KV pool + prompt cache
-            + runtime). Null when unavailable.
+            smaps_rollup Private_Dirty + Shared_Dirty (KV pool + prompt cache
+            + runtime). Together with model_file_backed_bytes this sums to
+            the engine RSS; Anonymous is a subset of Private_Dirty and is not
+            added. Null when unavailable.
         model_split_error:
           type: ["string", "null"]
           description: >

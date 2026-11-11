@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 from conftest import FIXTURES
 
-from halo_dashboard.collectors.memory import MemoryCollector, parse_meminfo
+from halo_dashboard.collectors.memory import (
+    MemoryCollector,
+    _parse_smaps_rollup,
+    parse_meminfo,
+)
 
 MEMINFO_TEXT = (FIXTURES / "spike1-meminfo.txt").read_text()
 
@@ -44,12 +48,33 @@ def status_text(vmrss_kb: int) -> str:
 
 
 SMAPS_TEXT = (
-    "Rss:            86434516 kB\n"
+    "Rss:            86446861 kB\n"
     "Shared_Clean:       10840 kB\n"
+    "Shared_Dirty:       12345 kB\n"
     "Private_Clean:   81977580 kB\n"
     "Private_Dirty:    4446096 kB\n"
     "Anonymous:        3456404 kB\n"
 )
+
+# Live smaps_rollup from the loaded engine, 2026-11-11 (ahd-3uj). Anonymous
+# (3,239,456 kB) is a subset of Private_Dirty, so adding it inflates the
+# KV/runtime row by ~3 GiB.
+SMAPS_LIVE = (
+    "Rss:            88843776 kB\n"
+    "Shared_Clean:      10840 kB\n"
+    "Shared_Dirty:          0 kB\n"
+    "Private_Clean:  84603788 kB\n"
+    "Private_Dirty:   4229148 kB\n"
+    "Anonymous:       3239456 kB\n"
+)
+
+
+def test_split_rows_sum_to_rss():
+    """Clean (file-backed) + dirty (KV/runtime) == Rss, no double count."""
+    fb, anon = _parse_smaps_rollup(SMAPS_LIVE)
+    assert fb + anon == 88843776 * 1024
+    assert fb == (84603788 + 10840) * 1024
+    assert anon == 4229148 * 1024  # NOT 4229148 + 3239456 (ahd-3uj)
 
 
 def test_parse_meminfo_kb_to_bytes():
@@ -112,8 +137,10 @@ def test_model_allocation_sums_vm_rss_over_pids(tmp_path):
 
     assert data["model_allocated_bytes"] == (1000 + 500) * 1024
     # smaps seen on at least one pid -> split reported (only pid 111 had it)
-    assert data["model_file_backed_bytes"] == 81977580 * 1024
-    assert data["model_anonymous_bytes"] == (4446096 + 3456404) * 1024
+    assert data["model_file_backed_bytes"] == (81977580 + 10840) * 1024
+    # Private_Dirty + Shared_Dirty; Anonymous (3456404) is already inside
+    # Private_Dirty and must not be added again (ahd-3uj).
+    assert data["model_anonymous_bytes"] == (4446096 + 12345) * 1024
 
 
 def test_dead_pid_between_pgrep_and_read_is_skipped(tmp_path):
@@ -172,7 +199,7 @@ def test_partial_split_is_flagged_as_partial(tmp_path):
         pytest.skip("file permissions not enforced for this user")
     data = run(collector.collect())["data"]
 
-    assert data["model_file_backed_bytes"] == 81977580 * 1024  # pid 111 only
+    assert data["model_file_backed_bytes"] == (81977580 + 10840) * 1024  # pid 111 only
     assert data["model_split_error"].startswith("partial:")
 
 
@@ -189,7 +216,7 @@ def test_complete_split_has_no_error(tmp_path):
         tmp_path, {111: {"status": status_text(700), "smaps_rollup": SMAPS_TEXT}}
     )
     data = run(collector.collect())["data"]
-    assert data["model_file_backed_bytes"] == 81977580 * 1024
+    assert data["model_file_backed_bytes"] == (81977580 + 10840) * 1024
     assert data["model_split_error"] is None
 
 

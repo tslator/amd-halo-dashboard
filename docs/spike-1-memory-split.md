@@ -50,6 +50,13 @@ Sampled all candidate sources simultaneously in two states:
   checkpoints: `qwen38-flash-next-v2.hgn` 63.6 GB + vision tower 0.9 GB +
   ~17 GB resident of the 48.8 GB ngram table) and **~4.4 GB anonymous**
   (KV pool + prompt cache + runtime).
+  > **Correction (ahd-3uj, 2026-11-11):** the `Private_Dirty + Anonymous`
+  > formula above double-counts — `Anonymous` pages are private *and* dirty,
+  > so they are already inside `Private_Dirty`. The collector now splits
+  > clean-vs-dirty across all four smaps fields: weights = `Private_Clean` +
+  > `Shared_Clean`, KV/runtime = `Private_Dirty` + `Shared_Dirty`, so the two
+  > rows sum to `Rss` exactly (live loaded engine: 80.6 + 4.1 = 84.8 GiB,
+  > with `Anonymous` 3.2 GiB inside the 4.1).
 - The API frontend `python3 serve_api.py` adds only ~550 MB; sum all
   processes in the container's cgroup `cgroup.procs` if a fuller footprint
   is wanted.

@@ -9,8 +9,11 @@ Sources, both validated on live hardware in spike 1:
 - Model allocation: summed ``VmRSS`` of every host-visible ``flash_serve``
   engine process (``pgrep -x flash_serve``, re-resolved every poll because
   the PID changes on container restart). An optional ``smaps_rollup`` split
-  separates file-backed weight pages (``Private_Clean``) from anonymous
-  pages (``Private_Dirty`` + ``Anonymous``: KV pool + prompt cache + runtime).
+  separates the clean file-backed weight pages (``Private_Clean`` +
+  ``Shared_Clean``) from the dirty remainder (``Private_Dirty`` +
+  ``Shared_Dirty``: KV pool + prompt cache + runtime). The two rows sum to
+  RSS by construction; ``Anonymous`` is not added on top because it is a
+  subset of ``Private_Dirty`` (ahd-3uj).
 - GPU-side footprint (bead ahd-krq): on this APU "GPU memory" is system
   RAM the driver maps for GPU use — GTT (GART window). ``mem_info_gtt_*``
   gives the driver-wide totals (~29 GB with a loaded model: KV pool +
@@ -126,15 +129,23 @@ def _describe_smaps_error(exc: OSError) -> str:
 
 
 def _parse_smaps_rollup(text: str) -> tuple[int, int]:
-    """Return (file_backed, anonymous) bytes from an smaps_rollup dump."""
+    """Return (file_backed, anonymous) bytes from an smaps_rollup dump.
+
+    RSS decomposes exactly as ``Private_Clean + Private_Dirty + Shared_Clean
+    + Shared_Dirty`` (proc(5)), so the two rows are clean-vs-dirty across
+    both and always sum to RSS. ``Anonymous`` is deliberately *not* added:
+    those pages are private and dirty, so they are already inside
+    ``Private_Dirty`` — summing both double-counts them (ahd-3uj: live
+    engine showed Private_Dirty 4.1 GiB of which Anonymous 3.2 GiB).
+    """
     fields: dict[str, int] = {}
     for line in text.splitlines():
         key, _, rest = line.partition(":")
         parts = rest.split()
         if parts and parts[0].isdigit():
             fields[key.strip()] = int(parts[0]) * _KB
-    file_backed = fields.get("Private_Clean", 0)
-    anonymous = fields.get("Private_Dirty", 0) + fields.get("Anonymous", 0)
+    file_backed = fields.get("Private_Clean", 0) + fields.get("Shared_Clean", 0)
+    anonymous = fields.get("Private_Dirty", 0) + fields.get("Shared_Dirty", 0)
     return file_backed, anonymous
 
 
