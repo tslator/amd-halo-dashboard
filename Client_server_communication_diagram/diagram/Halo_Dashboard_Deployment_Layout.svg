@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1300 700" width="1300" height="700" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="a" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#1d4ed8"/></marker>
+<marker id="g" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#047857"/></marker>
+<marker id="k" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#64748b"/></marker></defs>
+<rect width="1300" height="700" fill="#f8fafc"/>
+<text x="650" y="40" text-anchor="middle" font-size="24" font-weight="700" fill="#0f172a">AMD Halo Dashboard – Proposed Deployment Layout</text>
+<text x="650" y="64" text-anchor="middle" font-size="13" fill="#64748b">What would be installed on the Halo host; paths and unit names are placeholders</text>
+
+<rect x="30" y="100" width="200" height="470" rx="14" fill="#eef2ff" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="130" y="128" text-anchor="middle" font-size="14" font-weight="700" fill="#475569">CLIENT (outside host)</text>
+<rect x="45" y="290" width="170" height="90" rx="10" fill="#fff" stroke="#4f46e5" stroke-width="2"/>
+<text x="130" y="330" text-anchor="middle" font-size="16" font-weight="700" fill="#312e81">Web Browser</text>
+<text x="130" y="354" text-anchor="middle" font-size="12" fill="#334155">Dashboard UI</text>
+
+<rect x="270" y="100" width="1000" height="470" rx="14" fill="#fff7ed" stroke="#c2410c" stroke-width="3"/>
+<text x="770" y="128" text-anchor="middle" font-size="14" font-weight="700" fill="#9a3412">AMD AI HALO HOST</text>
+
+<rect x="295" y="160" width="230" height="170" rx="10" fill="#fff" stroke="#c2410c" stroke-width="2"/>
+<text x="410" y="190" text-anchor="middle" font-size="16" font-weight="700" fill="#7c2d12">nginx service</text>
+<text x="410" y="216" text-anchor="middle" font-size="12" fill="#334155">Single entry point for clients</text>
+<text x="410" y="238" text-anchor="middle" font-size="12" fill="#334155">• TLS termination (proposed)</text>
+<text x="410" y="258" text-anchor="middle" font-size="12" fill="#334155">• serves static assets</text>
+<text x="410" y="278" text-anchor="middle" font-size="12" fill="#334155">• proxies API path to backend</text>
+<text x="410" y="310" text-anchor="middle" font-size="11" fill="#64748b">site config: &lt;nginx site file&gt;</text>
+
+<rect x="295" y="380" width="230" height="150" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="2"/>
+<text x="410" y="410" text-anchor="middle" font-size="15" font-weight="700" fill="#334155">Static dashboard files</text>
+<text x="410" y="436" text-anchor="middle" font-size="12" fill="#334155">Built web UI assets</text>
+<text x="410" y="470" text-anchor="middle" font-size="11" fill="#64748b">location: &lt;web root dir&gt;</text>
+<text x="410" y="490" text-anchor="middle" font-size="11" fill="#64748b">(read-only for nginx)</text>
+
+<rect x="620" y="160" width="250" height="170" rx="10" fill="#fff" stroke="#c2410c" stroke-width="2"/>
+<text x="745" y="190" text-anchor="middle" font-size="16" font-weight="700" fill="#7c2d12">Dashboard backend service</text>
+<text x="745" y="216" text-anchor="middle" font-size="12" fill="#334155">Telemetry API, JSON output</text>
+<text x="745" y="238" text-anchor="middle" font-size="12" fill="#334155">Listens on local interface only</text>
+<text x="745" y="258" text-anchor="middle" font-size="12" fill="#334155">(not directly exposed)</text>
+<text x="745" y="290" text-anchor="middle" font-size="11" fill="#64748b">managed by: &lt;service unit&gt;</text>
+<text x="745" y="310" text-anchor="middle" font-size="11" fill="#64748b">config: &lt;config file&gt;</text>
+
+<rect x="960" y="160" width="280" height="110" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="2"/>
+<text x="1100" y="195" text-anchor="middle" font-size="15" font-weight="700" fill="#064e3b">Memory metrics collector</text>
+<text x="1100" y="220" text-anchor="middle" font-size="12" fill="#334155">Reads host memory usage</text>
+<text x="1100" y="242" text-anchor="middle" font-size="11" fill="#64748b">may run inside the backend</text>
+<rect x="960" y="380" width="280" height="110" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="2"/>
+<text x="1100" y="415" text-anchor="middle" font-size="15" font-weight="700" fill="#064e3b">Inference runtime</text>
+<text x="1100" y="440" text-anchor="middle" font-size="12" fill="#334155">Exposes inference metrics locally</text>
+<text x="1100" y="462" text-anchor="middle" font-size="11" fill="#64748b">existing on host; not owned by dashboard</text>
+
+<!-- network -->
+<line x1="215" y1="320" x2="295" y2="260" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="295" y1="290" x2="215" y2="350" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="222" y="262" font-size="11" fill="#1d4ed8" font-weight="700">HTTPS</text>
+<text x="222" y="276" font-size="10" fill="#1d4ed8">(proposed)</text>
+<!-- nginx -> backend -->
+<line x1="525" y1="235" x2="620" y2="235" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="620" y1="280" x2="525" y2="280" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="572" y="225" text-anchor="middle" font-size="11" fill="#1d4ed8" font-weight="700">proxy</text>
+<text x="572" y="296" text-anchor="middle" font-size="11" fill="#1d4ed8" font-weight="700">JSON</text>
+<!-- nginx reads files -->
+<line x1="410" y1="380" x2="410" y2="330" stroke="#64748b" stroke-width="2.5" marker-end="url(#k)"/>
+<text x="420" y="358" font-size="11" fill="#64748b" font-weight="700">reads files</text>
+<!-- backend reads -->
+<path d="M870 215 L960 215" fill="none" stroke="#047857" stroke-width="2.5" marker-end="url(#g)"/>
+<path d="M870 290 L915 290 L915 435 L960 435" fill="none" stroke="#047857" stroke-width="2.5" marker-end="url(#g)"/>
+<text x="915" y="205" text-anchor="middle" font-size="11" fill="#047857" font-weight="700">local read</text>
+<text x="930" y="470" text-anchor="middle" font-size="11" fill="#047857" font-weight="700">local read</text>
+
+<rect x="30" y="600" width="1240" height="80" rx="8" fill="#fff" stroke="#cbd5e1"/>
+<text x="45" y="624" font-size="13" font-weight="700" fill="#0f172a">Legend</text>
+<line x1="110" y1="620" x2="150" y2="620" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/><text x="158" y="624" font-size="12" fill="#334155">Network request</text>
+<line x1="280" y1="620" x2="320" y2="620" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/><text x="328" y="624" font-size="12" fill="#334155">Network response</text>
+<line x1="470" y1="620" x2="510" y2="620" stroke="#047857" stroke-width="2.5" marker-end="url(#g)"/><text x="518" y="624" font-size="12" fill="#334155">Local read on host</text>
+<line x1="660" y1="620" x2="700" y2="620" stroke="#64748b" stroke-width="2.5" marker-end="url(#k)"/><text x="708" y="624" font-size="12" fill="#334155">File access</text>
+<text x="45" y="660" font-size="12" font-style="italic" fill="#b45309">PROPOSED – illustrative only. Paths, unit names, TLS and placement of the collector are not decided; nothing is deployed yet.</text>
+</svg>

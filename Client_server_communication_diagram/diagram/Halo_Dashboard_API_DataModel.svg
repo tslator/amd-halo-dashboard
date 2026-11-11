@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 700" width="1400" height="700" font-family="Helvetica, Arial, sans-serif">
+<defs><marker id="a" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#1d4ed8"/></marker>
+<marker id="g" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#047857"/></marker></defs>
+<rect width="1400" height="700" fill="#f8fafc"/>
+<text x="700" y="40" text-anchor="middle" font-size="24" font-weight="700" fill="#0f172a">AMD Halo Dashboard – Proposed API &amp; Data Model</text>
+<text x="700" y="64" text-anchor="middle" font-size="13" fill="#64748b">Illustrative endpoints and data elements, shown within the client / nginx / backend topology</text>
+
+<rect x="30" y="100" width="220" height="470" rx="14" fill="#eef2ff" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="140" y="128" text-anchor="middle" font-size="14" font-weight="700" fill="#475569">CLIENT (outside host)</text>
+<rect x="50" y="170" width="180" height="150" rx="10" fill="#fff" stroke="#4f46e5" stroke-width="2"/>
+<text x="140" y="200" text-anchor="middle" font-size="16" font-weight="700" fill="#312e81">Memory panel</text>
+<text x="140" y="226" text-anchor="middle" font-size="12" fill="#334155">Usage gauges, history</text>
+<text x="140" y="246" text-anchor="middle" font-size="12" fill="#334155">Polls memory endpoint</text>
+<rect x="50" y="350" width="180" height="150" rx="10" fill="#fff" stroke="#4f46e5" stroke-width="2"/>
+<text x="140" y="380" text-anchor="middle" font-size="16" font-weight="700" fill="#312e81">Inference panel</text>
+<text x="140" y="406" text-anchor="middle" font-size="12" fill="#334155">Model status, throughput</text>
+<text x="140" y="426" text-anchor="middle" font-size="12" fill="#334155">Polls inference endpoint</text>
+<text x="140" y="535" text-anchor="middle" font-size="12" fill="#475569">Web browser</text>
+
+<rect x="290" y="100" width="1080" height="470" rx="14" fill="#fff7ed" stroke="#c2410c" stroke-width="3"/>
+<text x="830" y="128" text-anchor="middle" font-size="14" font-weight="700" fill="#9a3412">AMD AI HALO HOST (server)</text>
+
+<rect x="320" y="170" width="150" height="330" rx="10" fill="#fff" stroke="#c2410c" stroke-width="2"/>
+<text x="395" y="300" text-anchor="middle" font-size="17" font-weight="700" fill="#7c2d12">nginx</text>
+<text x="395" y="324" text-anchor="middle" font-size="12" fill="#334155">Reverse proxy +</text>
+<text x="395" y="342" text-anchor="middle" font-size="12" fill="#334155">static delivery</text>
+
+<text x="640" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">Dashboard backend – telemetry API</text>
+<rect x="540" y="170" width="200" height="150" rx="10" fill="#fff" stroke="#c2410c" stroke-width="2"/>
+<text x="640" y="200" text-anchor="middle" font-size="15" font-weight="700" fill="#7c2d12">GET /api/memory</text>
+<text x="640" y="226" text-anchor="middle" font-size="12" fill="#334155">JSON snapshot of</text>
+<text x="640" y="246" text-anchor="middle" font-size="12" fill="#334155">current memory usage</text>
+<rect x="540" y="350" width="200" height="150" rx="10" fill="#fff" stroke="#c2410c" stroke-width="2"/>
+<text x="640" y="380" text-anchor="middle" font-size="15" font-weight="700" fill="#7c2d12">GET /api/inference</text>
+<text x="640" y="406" text-anchor="middle" font-size="12" fill="#334155">JSON snapshot of</text>
+<text x="640" y="426" text-anchor="middle" font-size="12" fill="#334155">inference metrics</text>
+
+<rect x="810" y="150" width="530" height="190" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="2"/>
+<text x="1075" y="178" text-anchor="middle" font-size="15" font-weight="700" fill="#064e3b">Memory data elements (proposed)</text>
+<text x="835" y="206" font-size="13" fill="#334155">• timestamp   • total memory   • used memory</text>
+<text x="835" y="232" font-size="13" fill="#334155">• available / free memory   • used percentage</text>
+<text x="835" y="258" font-size="13" fill="#334155">• optional breakdown (e.g. model-allocated)</text>
+<text x="835" y="290" font-size="12" fill="#64748b">Source: local memory metrics collector</text>
+<rect x="810" y="360" width="530" height="190" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="2"/>
+<text x="1075" y="388" text-anchor="middle" font-size="15" font-weight="700" fill="#064e3b">Inference data elements (proposed)</text>
+<text x="835" y="416" font-size="13" fill="#334155">• timestamp   • loaded model name   • tokens per second</text>
+<text x="835" y="442" font-size="13" fill="#334155">• request latency   • active / completed request counts</text>
+<text x="835" y="468" font-size="13" fill="#334155">• status (idle / busy)</text>
+<text x="835" y="500" font-size="12" fill="#64748b">Source: inference runtime metrics</text>
+
+<line x1="230" y1="205" x2="320" y2="205" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="320" y1="285" x2="230" y2="285" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<line x1="230" y1="385" x2="320" y2="385" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="320" y1="465" x2="230" y2="465" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<line x1="470" y1="205" x2="540" y2="205" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="540" y1="285" x2="470" y2="285" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<line x1="470" y1="385" x2="540" y2="385" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/>
+<line x1="540" y1="465" x2="470" y2="465" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<line x1="740" y1="245" x2="810" y2="245" stroke="#047857" stroke-width="2.5" marker-end="url(#g)"/>
+<line x1="740" y1="455" x2="810" y2="455" stroke="#047857" stroke-width="2.5" marker-end="url(#g)"/>
+<text x="275" y="195" text-anchor="middle" font-size="11" fill="#1d4ed8" font-weight="700">poll</text>
+<text x="275" y="276" text-anchor="middle" font-size="11" fill="#1d4ed8" font-weight="700">JSON</text>
+<text x="275" y="375" text-anchor="middle" font-size="11" fill="#1d4ed8" font-weight="700">poll</text>
+<text x="275" y="456" text-anchor="middle" font-size="11" fill="#1d4ed8" font-weight="700">JSON</text>
+<text x="775" y="235" text-anchor="middle" font-size="11" fill="#047857" font-weight="700">built from</text>
+<text x="775" y="445" text-anchor="middle" font-size="11" fill="#047857" font-weight="700">built from</text>
+
+<rect x="30" y="600" width="1340" height="80" rx="8" fill="#fff" stroke="#cbd5e1"/>
+<text x="45" y="624" font-size="13" font-weight="700" fill="#0f172a">Legend</text>
+<line x1="110" y1="620" x2="150" y2="620" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#a)"/><text x="158" y="624" font-size="12" fill="#334155">Network request</text>
+<line x1="290" y1="620" x2="330" y2="620" stroke="#1d4ed8" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#a)"/><text x="338" y="624" font-size="12" fill="#334155">Network response (JSON)</text>
+<line x1="510" y1="620" x2="550" y2="620" stroke="#047857" stroke-width="2.5" marker-end="url(#g)"/><text x="558" y="624" font-size="12" fill="#334155">Payload composed from local metrics (no network)</text>
+<text x="45" y="660" font-size="12" font-style="italic" fill="#b45309">PROPOSED – illustrative only. Endpoint paths, field names and polling interval are not decided; no implementation exists yet.</text>
+</svg>
