@@ -119,6 +119,16 @@ body {
 .kv dt { color: var(--muted); white-space: nowrap; }
 .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kv .muted { color: var(--muted); font-style: italic; }
+/* Full-width explanation row under the memory split (ahd-4ug). */
+.kv .kv-note {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: .68rem;
+  font-style: italic;
+  text-align: left;
+  white-space: normal;
+  margin: -.15rem 0 .1rem;
+}
 .kv-inline { grid-template-columns: auto auto auto auto auto auto; justify-content: start; column-gap: 1.2rem; }
 
 /* ── Inference status tile ───────────────────────────────────────── */

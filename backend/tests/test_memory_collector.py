@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import os
 import struct
 from pathlib import Path
 
+import pytest
 from conftest import FIXTURES
 
 from halo_dashboard.collectors.memory import MemoryCollector, parse_meminfo
@@ -93,6 +95,7 @@ def test_engine_absent_is_valid_idle_state(tmp_path):
     assert data["model_allocated_bytes"] is None
     assert data["model_file_backed_bytes"] is None
     assert data["model_anonymous_bytes"] is None
+    assert data["model_split_error"] is None  # idle, not a failure to explain
 
 
 def test_model_allocation_sums_vm_rss_over_pids(tmp_path):
@@ -123,6 +126,71 @@ def test_dead_pid_between_pgrep_and_read_is_skipped(tmp_path):
     result = run(collector.collect())
     assert result["ok"] is True
     assert result["data"]["model_allocated_bytes"] == 700 * 1024
+
+
+# ── split-failure diagnostics (bead ahd-4ug) ─────────────────────────────────
+
+
+def split_collector(tmp_path, pids):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(MEMINFO_TEXT)
+    proc = make_proc(tmp_path, pids)
+    return MemoryCollector(
+        meminfo_path=meminfo, proc_root=proc, pid_finder=lambda: list(pids)
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permissions")
+def test_smaps_permission_denied_names_the_reason(tmp_path):
+    """EPERM/EACCES on smaps_rollup: split null, reason surfaced, ok stays true.
+
+    This is the live failure mode: the backend runs as its own uid while
+    flash_serve runs as the operator, and the open needs ptrace-read access.
+    """
+    pids = {111: {"status": status_text(700), "smaps_rollup": SMAPS_TEXT}}
+    collector = split_collector(tmp_path, pids)
+    (collector.proc_root / "111" / "smaps_rollup").chmod(0o000)
+    result = run(collector.collect())
+
+    assert result["ok"] is True and result["stale"] is False
+    data = result["data"]
+    assert data["model_allocated_bytes"] == 700 * 1024  # status is world-readable
+    assert data["model_file_backed_bytes"] is None
+    assert data["model_anonymous_bytes"] is None
+    assert "permission denied" in data["model_split_error"]
+    assert "CAP_SYS_PTRACE" in data["model_split_error"]
+
+
+def test_partial_split_is_flagged_as_partial(tmp_path):
+    pids = {
+        111: {"status": status_text(700), "smaps_rollup": SMAPS_TEXT},
+        222: {"status": status_text(100), "smaps_rollup": SMAPS_TEXT},
+    }
+    collector = split_collector(tmp_path, pids)
+    (collector.proc_root / "222" / "smaps_rollup").chmod(0o000)
+    if os.access(collector.proc_root / "222" / "smaps_rollup", os.R_OK):
+        pytest.skip("file permissions not enforced for this user")
+    data = run(collector.collect())["data"]
+
+    assert data["model_file_backed_bytes"] == 81977580 * 1024  # pid 111 only
+    assert data["model_split_error"].startswith("partial:")
+
+
+def test_missing_smaps_file_while_engine_live_is_explained(tmp_path):
+    """No smaps_rollup at all (kernel without CONFIG_SMAPS): reason, not a bare dash."""
+    collector = split_collector(tmp_path, {111: {"status": status_text(700)}})
+    data = run(collector.collect())["data"]
+    assert data["model_file_backed_bytes"] is None
+    assert "smaps_rollup unavailable" in data["model_split_error"]
+
+
+def test_complete_split_has_no_error(tmp_path):
+    collector = split_collector(
+        tmp_path, {111: {"status": status_text(700), "smaps_rollup": SMAPS_TEXT}}
+    )
+    data = run(collector.collect())["data"]
+    assert data["model_file_backed_bytes"] == 81977580 * 1024
+    assert data["model_split_error"] is None
 
 
 def test_meminfo_failure_serves_last_good_then_null():

@@ -27,11 +27,20 @@ When ``flash_serve`` is not running the ``model_*`` fields are null — a
 valid idle state, not an error (``ok`` stays true). GPU-side fields are
 likewise null when the sysfs files are absent (non-Halo host) without
 degrading the source. Only a meminfo read/parse failure degrades it.
+
+A *null split* is ambiguous on its own (engine down? unreadable?), so
+``model_split_error`` carries the reason whenever the split is missing or
+partial while an engine is live (ahd-4ug). The common case is ``EPERM``:
+opening ``smaps_rollup`` requires ``PTRACE_MODE_READ_FSCS`` (proc(5)), so a
+backend running under its own uid (the systemd unit's ``User=``) cannot
+read an engine owned by the operator unless it holds ``CAP_SYS_PTRACE``.
+The split stays best-effort: a split failure never degrades ``ok``/``stale``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import struct
 import subprocess
 from pathlib import Path
@@ -100,6 +109,22 @@ def _parse_status_vmrss(text: str) -> int | None:
     return None
 
 
+def _describe_smaps_error(exc: OSError) -> str:
+    """Human-readable reason a ``smaps_rollup`` read failed (ahd-4ug).
+
+    ``EPERM``/``EACCES`` almost always means the backend uid differs from the
+    engine uid: the open needs ptrace-read access, so the service needs
+    ``CAP_SYS_PTRACE`` (or to run as the engine's uid).
+    """
+    if exc.errno in (errno.EPERM, errno.EACCES):
+        return (
+            "permission denied reading /proc/<pid>/smaps_rollup (EPERM): the "
+            "backend uid must match the engine uid or hold CAP_SYS_PTRACE"
+        )
+    reason = exc.strerror or str(exc)
+    return f"cannot read /proc/<pid>/smaps_rollup: {reason}"
+
+
 def _parse_smaps_rollup(text: str) -> tuple[int, int]:
     """Return (file_backed, anonymous) bytes from an smaps_rollup dump."""
     fields: dict[str, int] = {}
@@ -144,6 +169,7 @@ class MemoryCollector(LastGoodMixin):
             "model_allocated_bytes": None,
             "model_file_backed_bytes": None,
             "model_anonymous_bytes": None,
+            "model_split_error": None,
         }
         data.update(self._read_gpu_fields(pids))
         rss_total = 0
@@ -151,6 +177,7 @@ class MemoryCollector(LastGoodMixin):
         anonymous_total = 0
         saw_rss = False
         saw_smaps = False
+        split_failures: list[str] = []
         for pid in pids:
             # PIDs can vanish between pgrep and the read (container restart);
             # skip those, they are not a collector failure.
@@ -164,7 +191,10 @@ class MemoryCollector(LastGoodMixin):
                 saw_rss = True
             try:
                 rollup = (self.proc_root / str(pid) / "smaps_rollup").read_text()
-            except OSError:
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # vanished mid-poll; split stays optional
+            except OSError as exc:
+                split_failures.append(_describe_smaps_error(exc))
                 continue  # split is optional (spike 1: "optionally split")
             fb, anon = _parse_smaps_rollup(rollup)
             file_backed_total += fb
@@ -176,6 +206,13 @@ class MemoryCollector(LastGoodMixin):
         if saw_smaps:
             data["model_file_backed_bytes"] = file_backed_total
             data["model_anonymous_bytes"] = anonymous_total
+        # Explain a missing/partial split so the UI can say *why* instead of
+        # showing an em-dash that looks like "engine not running" (ahd-4ug).
+        if split_failures:
+            reason = "; ".join(dict.fromkeys(split_failures))
+            data["model_split_error"] = f"partial: {reason}" if saw_smaps else reason
+        elif saw_rss and not saw_smaps:
+            data["model_split_error"] = "smaps_rollup unavailable for the engine process"
         return data
 
     # -- GPU-side (unified memory) readings --------------------------------

@@ -323,8 +323,21 @@ function renderMemoryData() {
     model.textContent = fmtBytes(d.model_allocated_bytes);
     model.classList.remove('muted');
   }
-  $('mem-file').textContent = fmtBytes(d.model_file_backed_bytes);
-  $('mem-anon').textContent = fmtBytes(d.model_anonymous_bytes);
+  // A null split is ambiguous on its own (engine down vs. unreadable smaps),
+  // so the API names the reason (ahd-4ug).
+  const splitErr = typeof d.model_split_error === 'string' ? d.model_split_error : null;
+  for (const [id, value] of [['mem-file', d.model_file_backed_bytes],
+                             ['mem-anon', d.model_anonymous_bytes]]) {
+    const el = $(id);
+    const has = Number.isFinite(value);
+    el.textContent = has ? fmtBytes(value) : (splitErr ? 'unavailable' : '—');
+    el.classList.toggle('muted', !has);
+    if (splitErr && !has) el.title = splitErr;
+    else el.removeAttribute('title');
+  }
+  const splitNote = $('mem-split-note');
+  splitNote.hidden = splitErr == null;
+  if (splitErr != null) splitNote.textContent = splitErr;
 
   // GPU-side slice (ahd-krq): GTT is the driver-mapped GPU footprint in
   // system RAM — complementary to the RSS numbers above, never summed.

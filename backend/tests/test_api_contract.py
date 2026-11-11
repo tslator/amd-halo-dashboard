@@ -19,6 +19,8 @@ MEM_DATA = {
     "model_allocated_bytes": 88508941312,
     "model_file_backed_bytes": None,
     "model_anonymous_bytes": None,
+    "model_split_error": "permission denied reading /proc/<pid>/smaps_rollup (EPERM): the "
+    "backend uid must match the engine uid or hold CAP_SYS_PTRACE",
     "gtt_used_bytes": 30309634048,
     "gtt_total_bytes": 133143986176,
     "vram_used_bytes": 225525760,
@@ -117,6 +119,7 @@ def test_memory_snapshot_shape(tmp_path):
         assert set(data) == {
             "total_bytes", "used_bytes", "available_bytes",
             "model_allocated_bytes", "model_file_backed_bytes", "model_anonymous_bytes",
+            "model_split_error",
             "gtt_used_bytes", "gtt_total_bytes", "vram_used_bytes", "vram_total_bytes",
             "model_gpu_bytes", "dram_read_mb_per_s", "dram_write_mb_per_s",
         }
@@ -124,6 +127,7 @@ def test_memory_snapshot_shape(tmp_path):
         assert isinstance(data["used_bytes"], int)
         assert isinstance(data["available_bytes"], int)
         assert data["model_file_backed_bytes"] is None  # nullable per contract
+        assert data["model_split_error"] is None or isinstance(data["model_split_error"], str)
 
 
 def test_inference_snapshot_shape(tmp_path):
