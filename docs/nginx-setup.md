@@ -1,5 +1,9 @@
 # nginx setup runbook (Phase 4 — ahd-9cj)
 
+> **Prefer the automated installer?** `docs/installation.md` installs
+> this config (with backup + `nginx -t` gating) automatically. This
+> runbook is the manual path.
+
 > **Applies to: the inference server (the Halo) only**, run over SSH. Do
 > **not** run these commands on the dev machine — there the whole topology
 > (nginx, backend, a mock Halogen) is represented with podman containers

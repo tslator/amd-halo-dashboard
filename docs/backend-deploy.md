@@ -1,5 +1,9 @@
 # Backend deployment runbook (bead ahd-clp)
 
+> **Prefer the automated installer?** See `docs/installation.md`
+> (`curl ... | sudo bash`). This runbook is the manual path and the
+> reference for what the installer does.
+
 The Phase 2 backend is a Python 3 + FastAPI service (decision 7.2) that
 collects memory + Halogen inference metrics, samples them every 5 s into
 SQLite (decision 4.x), and serves `docs/openapi.yaml` on
