@@ -1,12 +1,18 @@
 # AMD Halo Dashboard — backend service (bead ahd-clp, decision 7.5)
 #
-# SYSTEM unit (not user): the backend must read host /proc/meminfo and
-# `pgrep -x flash_serve` — both work unprivileged — and must come up at
-# boot without anyone logging in. Halogen itself runs as a *user* service
-# (owned by the operator), but the dashboard is infrastructure: system
-# scope gives it boot-time start, journald as root, and isolation under
-# its own user. Install path assumes the repo lives at /opt/halo-dashboard;
-# adjust WorkingDirectory/ExecStart if you deploy elsewhere.
+# SYSTEM unit (not user): the dashboard is shared infrastructure, so it
+# runs under its own uid rather than the operator's. That decouples it
+# from the login account (survives account lock/rename/home changes and
+# user-manager churn) and keeps it from reading the operator's files;
+# ProtectHome=true is belt-and-suspenders on top of the uid split. Logs
+# go to the system journal, not a user journal. (Boot-time start is NOT
+# the reason: the operator has linger enabled, so a user unit would also
+# start at boot.) The app itself is unprivileged — /proc/meminfo and
+# `pgrep -x flash_serve` are world-readable; root is only needed to
+# install and manage the unit. Halogen itself stays a *user* service
+# (owned by the operator). Install path assumes the repo lives at
+# /opt/halo-dashboard; adjust WorkingDirectory/ExecStart if you deploy
+# elsewhere.
 #
 # Install:
 #   sudo cp deploy/systemd/halo-dashboard-backend.service /etc/systemd/system/

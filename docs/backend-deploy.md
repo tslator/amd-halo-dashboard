@@ -53,8 +53,14 @@ systemctl status halo-dashboard-backend
 journalctl -u halo-dashboard-backend -f        # logs (stdout -> journald)
 ```
 
-The unit is a **system** unit: the backend must start at boot with no
-login session and read host `/proc` (both work unprivileged); Halogen
+The unit is a **system** unit because the dashboard is shared
+infrastructure: it runs under its own uid, decoupled from the operator's
+login account (survives account lock/rename/home changes and
+user-manager churn) and unable to read the operator's files; logs go to
+the system journal. Boot-time start is *not* the reason — the operator
+has linger enabled, so a user unit would also start at boot. The app
+itself is unprivileged (host `/proc` reads and `pgrep` work without
+root); root is only needed to install and manage the unit. Halogen
 itself stays a user service. Restart policy: `Restart=on-failure` with
 `RestartSec=2` and a start-limit backoff (5 starts / 60 s, then failed
 until `systemctl reset-failed`) per decision 7.5.
