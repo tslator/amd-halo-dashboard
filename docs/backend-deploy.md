@@ -73,9 +73,15 @@ infrastructure: it runs under its own uid, decoupled from the operator's
 login account (survives account lock/rename/home changes and
 user-manager churn) and unable to read the operator's files; logs go to
 the system journal. Boot-time start is *not* the reason — the operator
-has linger enabled, so a user unit would also start at boot. The app
-itself is unprivileged (host `/proc` reads and `pgrep` work without
-root); root is only needed to install and manage the unit. Halogen
+has linger enabled, so a user unit would also start at boot. The app is
+unprivileged except for one capability: `AmbientCapabilities=CAP_SYS_PTRACE`
+lets it open the engine's `/proc/<pid>/smaps_rollup` (that open requires
+ptrace-read access per `proc(5)`, and the engine runs as the operator's
+uid while the unit runs as `halo-dashboard`). Without it the file-backed /
+anonymous RSS split fails with EPERM and the API reports the reason in
+`model_split_error` instead of silently returning nulls. Everything else —
+`/proc/meminfo`, `/proc/<pid>/status`, `pgrep` — works without root, and
+root is only needed to install and manage the unit. Halogen
 itself stays a user service. Restart policy: `Restart=on-failure` with
 `RestartSec=2` and a start-limit backoff (5 starts / 60 s, then failed
 until `systemctl reset-failed`) per decision 7.5.
@@ -100,6 +106,13 @@ Expectations:
 - `/api/v1/inference` → live Halogen data (`model`, `slots`, KV ratio…).
 - `/api/v1/memory` → `total_bytes` ≈ 131 GB on the Halo; `model_*` null
   while `flash_serve` is down (valid idle state), populated when up.
+  With an engine loaded and the unit's `CAP_SYS_PTRACE` in place,
+  `model_file_backed_bytes` (weights, mmap'd) and `model_anonymous_bytes`
+  (KV pool + prompt cache + runtime) are non-null — spike 1 measured
+  ≈ 82 GB + ≈ 4.4 GB of an ≈ 86 GB RSS. If they are null while
+  `model_allocated_bytes` is not, `model_split_error` names the reason
+  (EPERM ⇒ the unit lost `CAP_SYS_PTRACE`); the UI shows it under the split
+  instead of a bare em-dash.
 - History endpoints fill with points after ~10 s of runtime;
   `window=bad` returns HTTP 422.
 - Degraded mode: stop Halogen → `/api/v1/inference` keeps serving the

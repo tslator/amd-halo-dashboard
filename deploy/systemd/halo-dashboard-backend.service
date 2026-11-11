@@ -7,10 +7,12 @@
 # ProtectHome=true is belt-and-suspenders on top of the uid split. Logs
 # go to the system journal, not a user journal. (Boot-time start is NOT
 # the reason: the operator has linger enabled, so a user unit would also
-# start at boot.) The app itself is unprivileged — /proc/meminfo and
-# `pgrep -x flash_serve` are world-readable; root is only needed to
-# install and manage the unit. Halogen itself stays a *user* service
-# (owned by the operator). Install path assumes the repo lives at
+# start at boot.) The app is unprivileged except for one capability: the
+# RSS file-backed/anonymous split reads the engine's smaps_rollup, which
+# needs ptrace-read access — see AmbientCapabilities below. /proc/meminfo,
+# `pgrep -x flash_serve` and /proc/<pid>/status are world-readable; root is
+# only needed to install and manage the unit. Halogen itself stays a *user*
+# service (owned by the operator). Install path assumes the repo lives at
 # /opt/halo-dashboard; adjust WorkingDirectory/ExecStart if you deploy
 # elsewhere.
 #
@@ -18,6 +20,8 @@
 #   sudo cp deploy/systemd/halo-dashboard-backend.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now halo-dashboard-backend
+#   # after editing this unit on an existing host, re-copy + restart:
+#   #   sudo systemctl restart halo-dashboard-backend
 #
 # Optional env overrides (HALO_*): create /etc/default/halo-dashboard
 # with lines like `HALO_SAMPLE_INTERVAL_S=5` (EnvironmentFile is optional).
@@ -51,6 +55,16 @@ RestartSec=2
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=halo-dashboard-backend
+# The one privilege the app needs (ahd-sml): the file-backed/anonymous RSS
+# split reads /proc/<engine pid>/smaps_rollup, whose open requires
+# PTRACE_MODE_READ_FSCS (proc(5)). The engine runs as the operator's uid,
+# this unit runs as its own, so without this the split is EPERM and
+# model_file_backed_bytes/model_anonymous_bytes stay null (the API then
+# reports why in model_split_error). ptrace_scope=0 on the board, so this
+# capability alone is enough; NoNewPrivileges does not block ambient caps
+# (systemd applies them after the uid drop, not via execve).
+AmbientCapabilities=CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_SYS_PTRACE
 
 # Modest hardening; the service only needs its state dir + host /proc.
 NoNewPrivileges=true
