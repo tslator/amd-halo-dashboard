@@ -47,6 +47,9 @@ const fmtNum = (n, digits = 1) =>
 
 const fmtInt = (n) => (n == null || !Number.isFinite(n) ? '—' : Math.round(n).toLocaleString());
 
+/** DRAM bandwidth counter (MB/s, decimal — matches the SMU unit). */
+const fmtMBs = (n) => (n == null || !Number.isFinite(n) ? '—' : `${fmtNum(n, 0)} MB/s`);
+
 /** Local wall-clock HH:MM:SS from an ISO-8601 UTC timestamp. */
 function fmtLocalTime(iso) {
   const d = new Date(iso);
@@ -227,11 +230,22 @@ function initCharts() {
       datasets: [
         { label: 'Used', data: [], ...lineStyle('#e0a63d') },
         { label: 'Model allocated', data: [], ...lineStyle('#4da3ff') },
+        { label: 'GTT mapped', data: [], ...lineStyle('#e05d6f') },
+        { label: 'DRAM read', data: [], yAxisID: 'y1', ...lineStyle('#3fb97f'), borderDash: [4, 3] },
+        { label: 'DRAM write', data: [], yAxisID: 'y1', ...lineStyle('#8b6fc8'), borderDash: [4, 3] },
       ],
     },
     options: baseOptions(
-      { y: { beginAtZero: true, ticks: { callback: (v) => `${(v / 2 ** 30).toFixed(1)} GiB` } } },
-      (ctx) => `${ctx.dataset.label}: ${fmtBytes(ctx.parsed.y)}`,
+      {
+        y: { beginAtZero: true, ticks: { callback: (v) => `${(v / 2 ** 30).toFixed(1)} GiB` } },
+        y1: {
+          beginAtZero: true, position: 'right', grid: { drawOnChartArea: false },
+          title: { display: true, text: 'MB/s' },
+        },
+      },
+      (ctx) => (ctx.dataset.yAxisID === 'y1'
+        ? `${ctx.dataset.label}: ${fmtMBs(ctx.parsed.y)}`
+        : `${ctx.dataset.label}: ${fmtBytes(ctx.parsed.y)}`),
     ),
   });
 
@@ -268,6 +282,9 @@ function updateHistoryChart(name, result) {
   if (name === 'memory') {
     chart.data.datasets[0].data = pts.map((pt) => pt.used_bytes ?? null);
     chart.data.datasets[1].data = pts.map((pt) => pt.model_allocated_bytes ?? null);
+    chart.data.datasets[2].data = pts.map((pt) => pt.gtt_used_bytes ?? null);
+    chart.data.datasets[3].data = pts.map((pt) => pt.dram_read_mb_per_s ?? null);
+    chart.data.datasets[4].data = pts.map((pt) => pt.dram_write_mb_per_s ?? null);
   } else {
     chart.data.datasets[0].data = pts.map((pt) => pt.prompt_tokens_per_s ?? null);
     chart.data.datasets[1].data = pts.map((pt) => pt.generated_tokens_per_s ?? null);
@@ -308,6 +325,21 @@ function renderMemoryData() {
   }
   $('mem-file').textContent = fmtBytes(d.model_file_backed_bytes);
   $('mem-anon').textContent = fmtBytes(d.model_anonymous_bytes);
+
+  // GPU-side slice (ahd-krq): GTT is the driver-mapped GPU footprint in
+  // system RAM — complementary to the RSS numbers above, never summed.
+  const gtt = $('mem-gtt');
+  if (d.gtt_used_bytes == null) {
+    gtt.textContent = '—';
+  } else {
+    gtt.textContent = Number.isFinite(d.gtt_total_bytes) && d.gtt_total_bytes > 0
+      ? `${fmtBytes(d.gtt_used_bytes)} / ${fmtBytes(d.gtt_total_bytes)}`
+      : fmtBytes(d.gtt_used_bytes);
+  }
+  $('mem-gpu').textContent = fmtBytes(d.model_gpu_bytes);
+  $('mem-dram').textContent = d.dram_read_mb_per_s == null && d.dram_write_mb_per_s == null
+    ? '—'
+    : `${fmtMBs(d.dram_read_mb_per_s)} / ${fmtMBs(d.dram_write_mb_per_s)}`;
 }
 
 // Inference panel (bead ahd-9a7): status tile, throughput tiles, KV cache.

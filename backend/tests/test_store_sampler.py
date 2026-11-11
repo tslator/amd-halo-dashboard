@@ -1,7 +1,8 @@
 """Store + sampler tests (bead ahd-l35, ahd-efk): restart survival, pruning,
-downsampling math, sampler persistence."""
+downsampling math, sampler persistence, ahd-krq column migration."""
 
 import asyncio
+import sqlite3
 import time
 from datetime import datetime, timezone
 
@@ -83,3 +84,48 @@ def test_sampler_persists_and_crash_guard(tmp_path):
     assert sampler.latest["inference"]["stale"] is True
     assert "crashed" in sampler.latest["inference"]["error"]
     assert store.inference_history("1h") == []
+
+
+def test_sampler_persists_gpu_fields(tmp_path):
+    store = HistoryStore(tmp_path / "gpu.db")
+    mem = FakeCollector("memory", {
+        "used_bytes": 40_000_000_000, "total_bytes": 134_314_057_728,
+        "model_allocated_bytes": 88_000_000_000,
+        "gtt_used_bytes": 30_309_634_048, "model_gpu_bytes": 30_288_457_728,
+        "dram_read_mb_per_s": 59258, "dram_write_mb_per_s": 6658,
+    })
+    sampler = Sampler([mem], store, interval_s=0.01)
+    asyncio.run(sampler.collect_once())
+
+    pt = store.memory_history("1h")[0]
+    assert pt["gtt_used_bytes"] == 30_309_634_048
+    assert pt["model_gpu_bytes"] == 30_288_457_728
+    assert pt["dram_read_mb_per_s"] == 59258
+    assert pt["dram_write_mb_per_s"] == 6658
+
+
+def test_migration_adds_gpu_columns_to_old_db(tmp_path):
+    """A DB created before ahd-krq gains the new columns on reopen."""
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE memory_sample (t INTEGER NOT NULL, used_bytes INTEGER,"
+        " total_bytes INTEGER, model_allocated_bytes INTEGER)"
+    )
+    t = now_epoch()
+    conn.execute("INSERT INTO memory_sample VALUES (?, 10, 20, 30)", (t,))
+    conn.commit()
+    conn.close()
+
+    store = HistoryStore(path)  # triggers ALTER TABLE migration
+    pts = store.memory_history("1h")
+    assert len(pts) == 1
+    assert pts[0]["used_bytes"] == 10
+    assert pts[0]["gtt_used_bytes"] is None  # old rows read back as null
+
+    store.insert_memory(t + 1, 11, 21, 31, gtt_used_bytes=41,
+                        dram_read_mb_per_s=100, dram_write_mb_per_s=20)
+    pts = store.memory_history("1h")
+    assert len(pts) == 2
+    assert pts[1]["gtt_used_bytes"] == 41
+    assert pts[1]["dram_read_mb_per_s"] == 100

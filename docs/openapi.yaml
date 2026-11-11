@@ -181,6 +181,38 @@ components:
           description: >
             smaps_rollup Private_Dirty + Anonymous (KV pool + prompt cache
             + runtime). Null when unavailable.
+        gtt_used_bytes:
+          type: ["integer", "null"]
+          description: >
+            GTT (GART window into system RAM) currently mapped for GPU use
+            — mem_info_gtt_used. The driver-visible GPU-side footprint
+            (KV pool + runtime buffers). Complementary to used_bytes:
+            never sum the two. Null when no amdgpu sysfs is present.
+        gtt_total_bytes:
+          type: ["integer", "null"]
+          description: GTT address-window size (mem_info_gtt_total).
+        vram_used_bytes:
+          type: ["integer", "null"]
+          description: >
+            Dedicated VRAM carve-out in use (mem_info_vram_used). On this
+            APU a vestigial ~512 MB BAR window — informational only.
+        vram_total_bytes:
+          type: ["integer", "null"]
+          description: Dedicated VRAM carve-out size (mem_info_vram_total).
+        model_gpu_bytes:
+          type: ["integer", "null"]
+          description: >
+            Sum of kfd per-process vram_* counters over flash_serve engine
+            PIDs (GPU-mapped buffers attributed to the engine). Null when
+            no engine PID has a kfd entry.
+        dram_read_mb_per_s:
+          type: ["integer", "null"]
+          description: >
+            gpu_metrics average_dram_reads (MB/s, SMU v13.0.6
+            format_revision 3 only). Null when unsupported.
+        dram_write_mb_per_s:
+          type: ["integer", "null"]
+          description: gpu_metrics average_dram_writes (MB/s). Same caveats.
 
     InferenceData:
       type: object
@@ -266,6 +298,14 @@ components:
         used_bytes:
           type: ["integer", "null"]
         model_allocated_bytes:
+          type: ["integer", "null"]
+        gtt_used_bytes:
+          type: ["integer", "null"]
+        model_gpu_bytes:
+          type: ["integer", "null"]
+        dram_read_mb_per_s:
+          type: ["integer", "null"]
+        dram_write_mb_per_s:
           type: ["integer", "null"]
 
     InferenceHistoryPoint:

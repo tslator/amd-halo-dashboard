@@ -1,7 +1,8 @@
-"""Unit tests for the unified-memory collector (bead ahd-l35, ahd-5c1)."""
+"""Unit tests for the unified-memory collector (bead ahd-l35, ahd-5c1, ahd-krq)."""
 
 import asyncio
 import json
+import struct
 from pathlib import Path
 
 from conftest import FIXTURES
@@ -147,3 +148,105 @@ def test_meminfo_failure_serves_last_good_then_null():
     assert stale["data"] == good["data"]
     assert stale["timestamp"] == good["timestamp"]
     assert stale["error"]
+
+
+# ── GPU-side (GTT / kfd / gpu_metrics) fields — bead ahd-krq ─────────────────
+
+# Live values from amd-halo.local, 2026-11-11.
+GTT_USED = 30309634048
+GTT_TOTAL = 133143986176
+VRAM_USED = 225525760
+VRAM_TOTAL = 536870912
+
+
+def make_gpu_sysfs(tmp_path: Path, revision: tuple[int, int] = (3, 0),
+                   dram: tuple[int, int] = (59258, 6658)) -> Path:
+    """Fake /sys/class/drm/card0/device with live-validated values."""
+    dev = tmp_path / "card0-device"
+    dev.mkdir()
+    (dev / "mem_info_gtt_used").write_text(f"{GTT_USED}\n")
+    (dev / "mem_info_gtt_total").write_text(f"{GTT_TOTAL}\n")
+    (dev / "mem_info_vram_used").write_text(f"{VRAM_USED}\n")
+    (dev / "mem_info_vram_total").write_text(f"{VRAM_TOTAL}\n")
+    blob = bytearray(264)
+    struct.pack_into("<HBB", blob, 0, 264, revision[0], revision[1])
+    struct.pack_into("<HH", blob, 94, *dram)
+    (dev / "gpu_metrics").write_bytes(bytes(blob))
+    return dev
+
+
+def make_kfd(tmp_path: Path, pids: dict[int, dict[str, int]]) -> Path:
+    """Fake /sys/class/kfd/kfd/proc: pid -> {vram_<node>: bytes}."""
+    root = tmp_path / "kfd-proc"
+    for pid, files in pids.items():
+        d = root / str(pid)
+        d.mkdir(parents=True)
+        for name, value in files.items():
+            (d / name).write_text(f"{value}\n")
+    return root
+
+
+def gpu_collector(tmp_path, pid_finder=lambda: [], kfd=None):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(MEMINFO_TEXT)
+    return MemoryCollector(
+        meminfo_path=meminfo,
+        pid_finder=pid_finder,
+        drm_device_path=make_gpu_sysfs(tmp_path),
+        kfd_proc_path=kfd or (tmp_path / "kfd-missing"),
+    )
+
+
+def test_gpu_sysfs_fields_parsed(tmp_path):
+    data = run(gpu_collector(tmp_path).collect())["data"]
+    assert data["gtt_used_bytes"] == GTT_USED
+    assert data["gtt_total_bytes"] == GTT_TOTAL
+    assert data["vram_used_bytes"] == VRAM_USED
+    assert data["vram_total_bytes"] == VRAM_TOTAL
+    assert data["dram_read_mb_per_s"] == 59258
+    assert data["dram_write_mb_per_s"] == 6658
+
+
+def test_gpu_metrics_wrong_revision_yields_null_bandwidth(tmp_path):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(MEMINFO_TEXT)
+    collector = MemoryCollector(
+        meminfo_path=meminfo, pid_finder=lambda: [],
+        drm_device_path=make_gpu_sysfs(tmp_path, revision=(2, 4)),
+        kfd_proc_path=tmp_path / "kfd-missing",
+    )
+    data = run(collector.collect())["data"]
+    assert data["dram_read_mb_per_s"] is None
+    assert data["dram_write_mb_per_s"] is None
+    assert data["gtt_used_bytes"] == GTT_USED  # plain sysfs still parsed
+
+
+def test_missing_gpu_sysfs_is_null_not_error(tmp_path):
+    """Non-Halo host: GPU fields null, source still ok (meminfo defines it)."""
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(MEMINFO_TEXT)
+    collector = MemoryCollector(
+        meminfo_path=meminfo, pid_finder=lambda: [],
+        drm_device_path=tmp_path / "no-drm", kfd_proc_path=tmp_path / "no-kfd",
+    )
+    result = run(collector.collect())
+    assert result["ok"] is True
+    data = result["data"]
+    assert data["gtt_used_bytes"] is None
+    assert data["model_gpu_bytes"] is None
+    assert data["dram_read_mb_per_s"] is None
+
+
+def test_kfd_vram_sums_over_engine_pids(tmp_path):
+    kfd = make_kfd(tmp_path, {
+        111: {"vram_25586": 30288457728},
+        222: {"vram_25586": 1000, "vram_9999": 2000},
+    })
+    collector = gpu_collector(tmp_path, pid_finder=lambda: [111, 222, 333], kfd=kfd)
+    data = run(collector.collect())["data"]
+    assert data["model_gpu_bytes"] == 30288457728 + 1000 + 2000  # 333 has no entry
+
+
+def test_kfd_absent_for_all_pids_is_null(tmp_path):
+    data = run(gpu_collector(tmp_path, pid_finder=lambda: [111]).collect())["data"]
+    assert data["model_gpu_bytes"] is None

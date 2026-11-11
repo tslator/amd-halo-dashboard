@@ -26,14 +26,22 @@ WINDOW_SECONDS = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3
 DOWNSAMPLE_AFTER_S = 3600  # points older than ~1 h become per-minute means
 
 # Columns whose averaged values must stay integers in the API shape.
-_INT_COLUMNS = {"used_bytes", "total_bytes", "model_allocated_bytes", "in_flight"}
+_INT_COLUMNS = {
+    "used_bytes", "total_bytes", "model_allocated_bytes", "in_flight",
+    "gtt_used_bytes", "model_gpu_bytes",
+    "dram_read_mb_per_s", "dram_write_mb_per_s",
+}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memory_sample (
     t                     INTEGER NOT NULL,
     used_bytes            INTEGER,
     total_bytes           INTEGER,
-    model_allocated_bytes INTEGER
+    model_allocated_bytes INTEGER,
+    gtt_used_bytes        INTEGER,
+    model_gpu_bytes       INTEGER,
+    dram_read_mb_per_s    INTEGER,
+    dram_write_mb_per_s   INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_memory_sample_t ON memory_sample (t);
 CREATE TABLE IF NOT EXISTS inference_sample (
@@ -45,6 +53,15 @@ CREATE TABLE IF NOT EXISTS inference_sample (
 );
 CREATE INDEX IF NOT EXISTS idx_inference_sample_t ON inference_sample (t);
 """
+
+# Columns added after the first schema (ahd-krq); ALTER-ed in when an
+# existing DB predates them (SQLite has no IF NOT EXISTS for ADD COLUMN).
+_MEMORY_MIGRATION_COLUMNS = {
+    "gtt_used_bytes": "INTEGER",
+    "model_gpu_bytes": "INTEGER",
+    "dram_read_mb_per_s": "INTEGER",
+    "dram_write_mb_per_s": "INTEGER",
+}
 
 
 def _iso(epoch_s: int) -> str:
@@ -69,6 +86,15 @@ class HistoryStore:
         with self._conn() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Add memory_sample columns introduced after the DB was created."""
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(memory_sample)")}
+        for name, decl in _MEMORY_MIGRATION_COLUMNS.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE memory_sample ADD COLUMN {name} {decl}")
 
     def _conn(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path)
@@ -76,12 +102,20 @@ class HistoryStore:
     # -- writes ------------------------------------------------------------
 
     def insert_memory(self, t: int, used_bytes: int | None, total_bytes: int | None,
-                      model_allocated_bytes: int | None) -> None:
+                      model_allocated_bytes: int | None, *,
+                      gtt_used_bytes: int | None = None,
+                      model_gpu_bytes: int | None = None,
+                      dram_read_mb_per_s: int | None = None,
+                      dram_write_mb_per_s: int | None = None) -> None:
         with self._conn() as conn:
             conn.execute(
-                "INSERT INTO memory_sample (t, used_bytes, total_bytes, model_allocated_bytes)"
-                " VALUES (?, ?, ?, ?)",
-                (t, used_bytes, total_bytes, model_allocated_bytes),
+                "INSERT INTO memory_sample (t, used_bytes, total_bytes,"
+                " model_allocated_bytes, gtt_used_bytes, model_gpu_bytes,"
+                " dram_read_mb_per_s, dram_write_mb_per_s)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (t, used_bytes, total_bytes, model_allocated_bytes,
+                 gtt_used_bytes, model_gpu_bytes, dram_read_mb_per_s,
+                 dram_write_mb_per_s),
             )
 
     def insert_inference(self, t: int, prompt_tokens_per_s: float | None,
@@ -142,7 +176,10 @@ class HistoryStore:
 
     def memory_history(self, window: str) -> list[dict[str, Any]]:
         return self._query(
-            "memory_sample", ["used_bytes", "model_allocated_bytes"], window
+            "memory_sample",
+            ["used_bytes", "model_allocated_bytes", "gtt_used_bytes",
+             "model_gpu_bytes", "dram_read_mb_per_s", "dram_write_mb_per_s"],
+            window,
         )
 
     def inference_history(self, window: str) -> list[dict[str, Any]]:

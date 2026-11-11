@@ -19,6 +19,13 @@ MEM_DATA = {
     "model_allocated_bytes": 88508941312,
     "model_file_backed_bytes": None,
     "model_anonymous_bytes": None,
+    "gtt_used_bytes": 30309634048,
+    "gtt_total_bytes": 133143986176,
+    "vram_used_bytes": 225525760,
+    "vram_total_bytes": 536870912,
+    "model_gpu_bytes": 30288457728,
+    "dram_read_mb_per_s": 59258,
+    "dram_write_mb_per_s": 6658,
 }
 INF_DATA = {
     "status": "idle", "model": "halogen-qwen3.8-flash-next",
@@ -110,6 +117,8 @@ def test_memory_snapshot_shape(tmp_path):
         assert set(data) == {
             "total_bytes", "used_bytes", "available_bytes",
             "model_allocated_bytes", "model_file_backed_bytes", "model_anonymous_bytes",
+            "gtt_used_bytes", "gtt_total_bytes", "vram_used_bytes", "vram_total_bytes",
+            "model_gpu_bytes", "dram_read_mb_per_s", "dram_write_mb_per_s",
         }
         assert isinstance(data["total_bytes"], int)
         assert isinstance(data["used_bytes"], int)
@@ -170,7 +179,10 @@ def seed_store(tmp_path) -> HistoryStore:
     # (all older than 1 h -> downsampled to 8 one-minute buckets)
     base = (now // 60) * 60 - 2 * 3600
     for i in range(90):
-        store.insert_memory(base + i * 5, 40_000_000_000 + i, 134_314_057_728, 88_000_000_000)
+        store.insert_memory(base + i * 5, 40_000_000_000 + i, 134_314_057_728,
+                            88_000_000_000, gtt_used_bytes=30_000_000_000 + i,
+                            model_gpu_bytes=29_000_000_000,
+                            dram_read_mb_per_s=59000 + i, dram_write_mb_per_s=6600)
         store.insert_inference(base + i * 5, 100.0 + i, 50.0, 0.5, 1)
     # a few fresh samples inside the last hour
     for i in range(5):
@@ -193,10 +205,14 @@ def test_memory_history_shape_and_downsampling(tmp_path):
         # + 5 seeded fresh points + 1 written by the app's first collection
         assert len(points) == 8 + 5 + 1
         for p in points:
-            assert set(p) == {"t", "used_bytes", "model_allocated_bytes"}
+            assert set(p) == {"t", "used_bytes", "model_allocated_bytes",
+                              "gtt_used_bytes", "model_gpu_bytes",
+                              "dram_read_mb_per_s", "dram_write_mb_per_s"}
             assert p["t"].endswith("Z")
             assert p["used_bytes"] is None or isinstance(p["used_bytes"], int)
             assert p["model_allocated_bytes"] is None or isinstance(p["model_allocated_bytes"], int)
+            assert p["gtt_used_bytes"] is None or isinstance(p["gtt_used_bytes"], int)
+            assert p["dram_read_mb_per_s"] is None or isinstance(p["dram_read_mb_per_s"], int)
 
 
 def test_inference_history_shape(tmp_path):

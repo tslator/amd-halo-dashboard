@@ -77,6 +77,10 @@ class Sampler:
             self.store.insert_memory(
                 t, data.get("used_bytes"), data.get("total_bytes"),
                 data.get("model_allocated_bytes"),
+                gtt_used_bytes=data.get("gtt_used_bytes"),
+                model_gpu_bytes=data.get("model_gpu_bytes"),
+                dram_read_mb_per_s=data.get("dram_read_mb_per_s"),
+                dram_write_mb_per_s=data.get("dram_write_mb_per_s"),
             )
         elif source == "inference":
             self.store.insert_inference(
