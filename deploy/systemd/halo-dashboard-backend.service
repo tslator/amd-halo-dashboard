@@ -1,0 +1,55 @@
+# AMD Halo Dashboard — backend service (bead ahd-clp, decision 7.5)
+#
+# SYSTEM unit (not user): the backend must read host /proc/meminfo and
+# `pgrep -x flash_serve` — both work unprivileged — and must come up at
+# boot without anyone logging in. Halogen itself runs as a *user* service
+# (owned by the operator), but the dashboard is infrastructure: system
+# scope gives it boot-time start, journald as root, and isolation under
+# its own user. Install path assumes the repo lives at /opt/halo-dashboard;
+# adjust WorkingDirectory/ExecStart if you deploy elsewhere.
+#
+# Install:
+#   sudo cp deploy/systemd/halo-dashboard-backend.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now halo-dashboard-backend
+#
+# Optional env overrides (HALO_*): create /etc/default/halo-dashboard
+# with lines like `HALO_SAMPLE_INTERVAL_S=5` (EnvironmentFile is optional).
+
+[Unit]
+Description=AMD Halo Dashboard backend (read-only telemetry API)
+Documentation=file:/opt/halo-dashboard/docs/backend-deploy.md
+After=network-online.target
+Wants=network-online.target
+# Start-limit backoff: allow 5 restarts per minute, then stay failed
+# until `systemctl reset-failed`. RestartSec paces the retries.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=halo-dashboard
+Group=halo-dashboard
+WorkingDirectory=/opt/halo-dashboard/backend
+EnvironmentFile=-/etc/default/halo-dashboard
+Environment=HALO_DB_PATH=/var/lib/halo-dashboard/halo-dashboard.db
+Environment=HALO_BIND_HOST=127.0.0.1
+Environment=HALO_BIND_PORT=8777
+ExecStart=/opt/halo-dashboard/backend/.venv/bin/uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
+Restart=on-failure
+RestartSec=2
+# stdout/stderr -> journald (rotation is journald's job, decision 7.5)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=halo-dashboard-backend
+
+# Modest hardening; the service only needs its state dir + host /proc.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/halo-dashboard
+StateDirectory=halo-dashboard
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

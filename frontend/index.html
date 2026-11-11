@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AMD AI Halo — Dashboard</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>AMD AI Halo <span class="sub">inference + memory dashboard</span></h1>
+  <div class="controls">
+    <span class="api-base" id="api-base" title="dashboard API base in use"></span>
+    <div class="window-selector" id="window-selector" role="group" aria-label="History time window">
+      <button type="button" data-window="1h" class="active">1h</button>
+      <button type="button" data-window="6h">6h</button>
+      <button type="button" data-window="24h">24h</button>
+      <button type="button" data-window="7d">7d</button>
+    </div>
+  </div>
+</header>
+
+<main class="grid">
+
+  <!-- ── Memory panel ─────────────────────────────────────────────── -->
+  <section class="panel" id="memory-panel" aria-labelledby="memory-title">
+    <div class="panel-head">
+      <h2 id="memory-title">Memory <span class="tag">unified</span></h2>
+      <span class="last-updated" id="memory-updated">waiting for first reading…</span>
+    </div>
+    <div class="banner" id="memory-banner" role="status" hidden></div>
+    <div class="panel-body" id="memory-body">
+
+      <div class="gauge-block">
+        <div class="gauge" role="img" aria-label="memory used percentage">
+          <div class="gauge-fill" id="mem-gauge-fill"></div>
+        </div>
+        <div class="gauge-readout">
+          <span class="gauge-pct" id="mem-pct">—</span>
+          <span class="gauge-sub" id="mem-used-total">— / —</span>
+        </div>
+        <dl class="kv" id="mem-breakdown">
+          <dt>Available</dt><dd id="mem-available">—</dd>
+          <dt>Model allocated</dt><dd id="mem-model">—</dd>
+          <dt>↳ file-backed (weights)</dt><dd id="mem-file">—</dd>
+          <dt>↳ anonymous (KV + runtime)</dt><dd id="mem-anon">—</dd>
+        </dl>
+      </div>
+
+      <div class="chart-box">
+        <canvas id="mem-chart" aria-label="Memory history chart"></canvas>
+      </div>
+      <div class="chart-note" id="mem-history-note"></div>
+    </div>
+  </section>
+
+  <!-- ── Inference panel ──────────────────────────────────────────── -->
+  <section class="panel" id="inference-panel" aria-labelledby="inference-title">
+    <div class="panel-head">
+      <h2 id="inference-title">Inference <span class="tag">Halogen</span></h2>
+      <span class="last-updated" id="inference-updated">waiting for first reading…</span>
+    </div>
+    <div class="banner" id="inference-banner" role="status" hidden></div>
+    <div class="panel-body" id="inference-body">
+
+      <div class="status-tile">
+        <div class="status-main">
+          <span class="badge" id="inf-status">—</span>
+          <span class="model-name" id="inf-model">—</span>
+        </div>
+        <div class="versions" id="inf-versions">—</div>
+        <dl class="kv kv-inline">
+          <dt>In flight</dt><dd id="inf-inflight">—</dd>
+          <dt>Queued</dt><dd id="inf-queued">—</dd>
+          <dt>Slots</dt><dd id="inf-slots">—</dd>
+        </dl>
+      </div>
+
+      <div class="tile-row">
+        <div class="tile">
+          <span class="tile-value" id="inf-prompt-ts">—</span>
+          <span class="tile-label">prompt tok/s</span>
+        </div>
+        <div class="tile">
+          <span class="tile-value" id="inf-gen-ts">—</span>
+          <span class="tile-label">generated tok/s</span>
+        </div>
+      </div>
+
+      <div class="kv-cache">
+        <div class="bar-label">
+          <span>KV cache</span>
+          <span id="kv-text">—</span>
+        </div>
+        <div class="bar"><div class="bar-fill" id="kv-fill"></div></div>
+        <div class="bar-label sub">
+          <span>Prompt cache</span>
+          <span id="inf-pcache">—</span>
+        </div>
+      </div>
+
+      <div class="chart-box">
+        <canvas id="inf-chart" aria-label="Inference throughput history chart"></canvas>
+      </div>
+      <div class="chart-note" id="inf-history-note"></div>
+    </div>
+  </section>
+
+</main>
+
+<script src="vendor/chart.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

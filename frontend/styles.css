@@ -1,0 +1,160 @@
+/* AMD Halo Dashboard — dark, single-screen layout. No external fonts/CDNs. */
+
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --panel-edge: #262e39;
+  --text: #dbe2ea;
+  --muted: #8b98a8;
+  --accent: #4da3ff;
+  --good: #3fb97f;
+  --warn: #e0a63d;
+  --bad: #e05d5d;
+  --idle: #2f6f52;
+  --busy: #b0742a;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+
+body {
+  font: 14px/1.45 system-ui, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Top bar ─────────────────────────────────────────────────────── */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .6rem 1rem;
+  border-bottom: 1px solid var(--panel-edge);
+  flex-wrap: wrap;
+}
+.topbar h1 { font-size: 1.05rem; margin: 0; font-weight: 600; }
+.topbar .sub { color: var(--muted); font-weight: 400; font-size: .8rem; margin-left: .4rem; }
+.controls { display: flex; align-items: center; gap: 1rem; }
+.api-base { color: var(--muted); font-size: .72rem; font-family: ui-monospace, monospace; }
+
+.window-selector { display: inline-flex; border: 1px solid var(--panel-edge); border-radius: 6px; overflow: hidden; }
+.window-selector button {
+  background: transparent; color: var(--muted); border: 0;
+  padding: .3rem .7rem; font: inherit; font-size: .8rem; cursor: pointer;
+}
+.window-selector button + button { border-left: 1px solid var(--panel-edge); }
+.window-selector button:hover { color: var(--text); }
+.window-selector button.active { background: var(--accent); color: #0b1220; font-weight: 600; }
+
+/* ── Layout grid ─────────────────────────────────────────────────── */
+.grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .9rem;
+  padding: .9rem 1rem 1rem;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .grid { grid-template-columns: 1fr; }
+}
+
+/* ── Panels ──────────────────────────────────────────────────────── */
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: 10px;
+  padding: .8rem .9rem .9rem;
+  min-width: 0;
+}
+.panel.dim .panel-body { opacity: .45; transition: opacity .3s; }
+
+.panel-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: .5rem; margin-bottom: .5rem;
+}
+.panel-head h2 { font-size: .95rem; margin: 0; font-weight: 600; }
+.panel-head .tag {
+  font-size: .68rem; font-weight: 500; color: var(--muted);
+  border: 1px solid var(--panel-edge); border-radius: 999px; padding: .05rem .5rem;
+  margin-left: .3rem; vertical-align: 1px;
+}
+.last-updated { color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; }
+
+/* ── Status banners (stale / offline) ────────────────────────────── */
+.banner {
+  border-radius: 6px;
+  padding: .35rem .6rem;
+  font-size: .78rem;
+  font-weight: 600;
+  margin-bottom: .6rem;
+}
+.banner.stale { background: rgba(224, 166, 61, .12); color: var(--warn); border: 1px solid rgba(224, 166, 61, .45); }
+.banner.offline { background: rgba(224, 93, 93, .12); color: var(--bad); border: 1px solid rgba(224, 93, 93, .45); }
+
+/* ── Memory gauge ────────────────────────────────────────────────── */
+.gauge-block { display: grid; grid-template-columns: 1fr auto; gap: .3rem 1.2rem; align-items: center; }
+.gauge {
+  grid-column: 1 / -1;
+  height: 18px; border-radius: 9px;
+  background: #0a0e14; border: 1px solid var(--panel-edge);
+  overflow: hidden;
+}
+.gauge-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, #2f8f6b, #3fb97f);
+  transition: width .6s ease, background .6s ease;
+}
+.gauge-fill.warn { background: linear-gradient(90deg, #b0742a, #e0a63d); }
+.gauge-fill.bad { background: linear-gradient(90deg, #a03e3e, #e05d5d); }
+.gauge-readout { display: flex; align-items: baseline; gap: .6rem; }
+.gauge-pct { font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gauge-sub { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+
+/* ── Key/value lists ─────────────────────────────────────────────── */
+.kv { display: grid; grid-template-columns: auto auto; gap: .12rem .8rem; margin: 0; font-size: .8rem; }
+.kv dt { color: var(--muted); white-space: nowrap; }
+.kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kv .muted { color: var(--muted); font-style: italic; }
+.kv-inline { grid-template-columns: auto auto auto auto auto auto; justify-content: start; column-gap: 1.2rem; }
+
+/* ── Inference status tile ───────────────────────────────────────── */
+.status-tile { border: 1px solid var(--panel-edge); border-radius: 8px; padding: .55rem .7rem; margin-bottom: .6rem; }
+.status-main { display: flex; align-items: center; gap: .6rem; }
+.badge {
+  font-size: .7rem; font-weight: 700; letter-spacing: .06em;
+  border-radius: 999px; padding: .12rem .6rem; color: #e8f2ec; background: var(--idle);
+}
+.badge.busy { background: var(--busy); color: #241a08; }
+.badge.unknown { background: #3a4450; color: var(--muted); }
+.model-name { font-weight: 600; font-size: .95rem; overflow-wrap: anywhere; }
+.versions { color: var(--muted); font-size: .74rem; margin: .15rem 0 .45rem; }
+
+/* ── Throughput tiles ────────────────────────────────────────────── */
+.tile-row { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-bottom: .6rem; }
+.tile {
+  border: 1px solid var(--panel-edge); border-radius: 8px;
+  padding: .5rem .7rem; text-align: center; background: #10151c;
+}
+.tile-value { display: block; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile-label { color: var(--muted); font-size: .72rem; }
+
+/* ── KV cache bar ────────────────────────────────────────────────── */
+.kv-cache { margin-bottom: .6rem; }
+.bar-label { display: flex; justify-content: space-between; font-size: .76rem; color: var(--muted); margin-bottom: .2rem; }
+.bar-label span:last-child { color: var(--text); font-variant-numeric: tabular-nums; }
+.bar-label.sub { margin-top: .35rem; }
+.bar { height: 10px; border-radius: 5px; background: #0a0e14; border: 1px solid var(--panel-edge); overflow: hidden; }
+.bar-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, #35709e, var(--accent));
+  transition: width .6s ease;
+}
+
+/* ── Charts ──────────────────────────────────────────────────────── */
+.chart-box { position: relative; height: 240px; margin-top: .4rem; }
+.chart-note { color: var(--muted); font-size: .7rem; text-align: right; min-height: 1em; margin-top: .2rem; }
+.chart-note.error { color: var(--bad); }

@@ -1,0 +1,97 @@
+# Backend deployment runbook (bead ahd-clp)
+
+The Phase 2 backend is a Python 3 + FastAPI service (decision 7.2) that
+collects memory + Halogen inference metrics, samples them every 5 s into
+SQLite (decision 4.x), and serves `docs/openapi.yaml` on
+`127.0.0.1:8777`. nginx (`:8081`) is the LAN front door
+(`deploy/nginx/halo-dashboard.conf`); the backend itself never binds a
+public interface. LAN-only, plain HTTP, no auth (decisions 6.1–6.3).
+
+## 1. Install (on the inference server, `amd-halo.local`)
+
+```bash
+sudo mkdir -p /opt/halo-dashboard
+sudo chown "$USER" /opt/halo-dashboard
+rsync -a --exclude .git ./ ~/../target 2>/dev/null || true   # or git clone
+# typical: clone/copy the repo to /opt/halo-dashboard, then:
+cd /opt/halo-dashboard
+python3 -m venv backend/.venv
+backend/.venv/bin/pip install -r backend/requirements.txt
+```
+
+Python 3.12+ (developed on 3.14). No other system deps — the store uses
+stdlib `sqlite3`, the metrics parser is hand-rolled (no prometheus lib).
+
+## 2. Configuration (env vars, decision 6.4)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HALO_HALOGEN_BASE_URL` | `http://amd-halo.local:8080` | Halogen proxy base URL |
+| `HALO_DB_PATH` | `backend/halo-dashboard.db` | SQLite history file |
+| `HALO_SAMPLE_INTERVAL_S` | `5` | sampler interval (decision 4.2) |
+| `HALO_BIND_HOST` / `HALO_BIND_PORT` | `127.0.0.1` / `8777` | bind address (nginx upstream) |
+| `HALO_RETENTION_DAYS` | `7` | history retention (decision 4.1) |
+
+For systemd, put overrides in `/etc/default/halo-dashboard`
+(`KEY=value` lines; the unit loads it via `EnvironmentFile=-`).
+
+## 3. Manual run (foreground, for smoke testing)
+
+```bash
+cd /opt/halo-dashboard/backend
+.venv/bin/uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
+```
+
+## 4. systemd install
+
+```bash
+sudo useradd --system --home /var/lib/halo-dashboard --shell /usr/sbin/nologin halo-dashboard
+sudo cp deploy/systemd/halo-dashboard-backend.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now halo-dashboard-backend
+systemctl status halo-dashboard-backend
+journalctl -u halo-dashboard-backend -f        # logs (stdout -> journald)
+```
+
+The unit is a **system** unit: the backend must start at boot with no
+login session and read host `/proc` (both work unprivileged); Halogen
+itself stays a user service. Restart policy: `Restart=on-failure` with
+`RestartSec=2` and a start-limit backoff (5 starts / 60 s, then failed
+until `systemctl reset-failed`) per decision 7.5.
+
+## 5. Smoke checks
+
+```bash
+curl -s localhost:8777/api/v1/health | python3 -m json.tool
+curl -s localhost:8777/api/v1/memory | python3 -m json.tool
+curl -s localhost:8777/api/v1/inference | python3 -m json.tool
+curl -s 'localhost:8777/api/v1/memory/history?window=1h' | python3 -m json.tool
+curl -s 'localhost:8777/api/v1/inference/history?window=1h' | python3 -m json.tool
+# through nginx once Phase 4 is deployed:
+curl -s localhost:8081/api/v1/health
+```
+
+Expectations:
+
+- `/api/v1/health` → `{"status":"ok",...}` when both sources are fresh.
+- `/api/v1/inference` → live Halogen data (`model`, `slots`, KV ratio…).
+- `/api/v1/memory` → `total_bytes` ≈ 131 GB on the Halo; `model_*` null
+  while `flash_serve` is down (valid idle state), populated when up.
+- History endpoints fill with points after ~10 s of runtime;
+  `window=bad` returns HTTP 422.
+- Degraded mode: stop Halogen → `/api/v1/inference` keeps serving the
+  last good value with `"ok": false, "stale": true, "error": "..."` and
+  HTTP **200** (decision 5.4).
+
+## 6. Tests
+
+```bash
+backend/.venv/bin/python -m pytest backend/tests -q
+```
+
+## 7. Data / maintenance
+
+- History is a single SQLite file at `HALO_DB_PATH` (WAL mode); it
+  survives restarts by reopening. Pruning (>7 d) runs in-process hourly-ish.
+- No backups (decision 7.6). To reset history: stop the service, delete
+  the `.db`/`.db-wal`/`.db-shm` files, start again.

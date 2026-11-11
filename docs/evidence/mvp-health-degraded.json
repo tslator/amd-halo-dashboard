@@ -1,0 +1,1 @@
+{"status":"degraded","time":"2026-11-11T19:56:14Z","sources":[{"source":"memory","ok":true,"stale":false,"error":null},{"source":"inference","ok":false,"stale":true,"error":"halogen unreachable or malformed: All connection attempts failed"}]}

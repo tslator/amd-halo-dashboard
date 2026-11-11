@@ -1,0 +1,228 @@
+"""API contract tests against docs/openapi.yaml (bead ahd-l35).
+
+Every endpoint is hit with fake collectors covering the three envelope
+states: fresh success, degraded (last good + stale), and never-succeeded.
+"""
+
+import time
+
+from fastapi.testclient import TestClient
+
+from halo_dashboard.config import Settings
+from halo_dashboard.main import create_app
+from halo_dashboard.store import HistoryStore
+
+MEM_DATA = {
+    "total_bytes": 134314057728,
+    "used_bytes": 39054655488,
+    "available_bytes": 95259402240,
+    "model_allocated_bytes": 88508941312,
+    "model_file_backed_bytes": None,
+    "model_anonymous_bytes": None,
+}
+INF_DATA = {
+    "status": "idle", "model": "halogen-qwen3.8-flash-next",
+    "version_api": "0.20.1", "version_engine": "0.20.1",
+    "slots": 4, "in_flight": 0, "queued": 0,
+    "prompt_tokens_per_s": 1832.7, "generated_tokens_per_s": 78.3,
+    "prompt_tokens_total": 261227, "tokens_predicted_total": 141858,
+    "requests_total": 197, "kv_cache_tokens": 487680,
+    "kv_cache_total_tokens": 524288, "kv_cache_usage_ratio": 0.93,
+    "prompt_cache_bytes": 3258910256,
+}
+
+
+class FakeCollector:
+    """Configurable collector: 'ok', 'stale' (last good) or 'never'."""
+
+    def __init__(self, name: str, mode: str, data: dict | None) -> None:
+        self.name = name
+        self.mode = mode
+        self.data = data
+
+    async def collect(self) -> dict:
+        ts = "2026-11-11T12:00:00Z"
+        if self.mode == "ok":
+            return {"source": self.name, "ok": True, "stale": False,
+                    "error": None, "timestamp": ts, "data": self.data}
+        if self.mode == "stale":
+            return {"source": self.name, "ok": False, "stale": True,
+                    "error": "boom", "timestamp": ts, "data": self.data}
+        return {"source": self.name, "ok": False, "stale": True,
+                "error": "no collection has completed yet",
+                "timestamp": ts, "data": None}
+
+
+def make_client(tmp_path, mem_mode="ok", inf_mode="ok", store=None) -> TestClient:
+    store = store or HistoryStore(tmp_path / "test.db")
+    app = create_app(
+        settings=Settings(db_path=str(tmp_path / "test.db"), sample_interval_s=3600),
+        store=store,
+        collectors=[
+            FakeCollector("memory", mem_mode, MEM_DATA if mem_mode != "never" else None),
+            FakeCollector("inference", inf_mode, INF_DATA if inf_mode != "never" else None),
+        ],
+    )
+    return TestClient(app)
+
+
+def check_envelope(body: dict, source: str) -> None:
+    """SourceStatus required fields + types."""
+    assert body["source"] == source
+    assert isinstance(body["ok"], bool)
+    assert isinstance(body["stale"], bool)
+    assert "error" in body and (body["error"] is None or isinstance(body["error"], str))
+    assert isinstance(body["timestamp"], str) and body["timestamp"].endswith("Z")
+
+
+# -- /api/v1/health ----------------------------------------------------------
+
+def test_health_ok(tmp_path):
+    with make_client(tmp_path) as client:
+        resp = client.get("/api/v1/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert set(body) == {"status", "time", "sources"}
+        assert body["status"] == "ok"
+        assert body["time"].endswith("Z")
+        assert [s["source"] for s in body["sources"]] == ["memory", "inference"]
+        for s in body["sources"]:
+            assert set(s) == {"source", "ok", "stale", "error"}
+            assert s["ok"] is True and s["stale"] is False
+
+
+def test_health_degraded_when_one_source_bad(tmp_path):
+    with make_client(tmp_path, mem_mode="stale") as client:
+        body = client.get("/api/v1/health").json()
+        assert body["status"] == "degraded"
+        mem = next(s for s in body["sources"] if s["source"] == "memory")
+        assert mem["ok"] is False and mem["stale"] is True and mem["error"] == "boom"
+
+
+# -- /api/v1/memory and /api/v1/inference -------------------------------------
+
+def test_memory_snapshot_shape(tmp_path):
+    with make_client(tmp_path) as client:
+        body = client.get("/api/v1/memory").json()
+        check_envelope(body, "memory")
+        assert body["ok"] is True and body["stale"] is False
+        data = body["data"]
+        assert set(data) == {
+            "total_bytes", "used_bytes", "available_bytes",
+            "model_allocated_bytes", "model_file_backed_bytes", "model_anonymous_bytes",
+        }
+        assert isinstance(data["total_bytes"], int)
+        assert isinstance(data["used_bytes"], int)
+        assert isinstance(data["available_bytes"], int)
+        assert data["model_file_backed_bytes"] is None  # nullable per contract
+
+
+def test_inference_snapshot_shape(tmp_path):
+    with make_client(tmp_path) as client:
+        body = client.get("/api/v1/inference").json()
+        check_envelope(body, "inference")
+        data = body["data"]
+        assert data["status"] in ("idle", "busy")
+        for field in ("model", "version_api", "version_engine"):
+            assert data[field] is None or isinstance(data[field], str)
+        for field in ("slots", "in_flight", "queued", "prompt_tokens_total",
+                      "tokens_predicted_total", "requests_total", "kv_cache_tokens",
+                      "kv_cache_total_tokens", "prompt_cache_bytes"):
+            assert data[field] is None or isinstance(data[field], int), field
+        for field in ("prompt_tokens_per_s", "generated_tokens_per_s",
+                      "kv_cache_usage_ratio"):
+            assert data[field] is None or isinstance(data[field], (int, float)), field
+
+
+def test_degraded_serves_last_good_with_http_200(tmp_path):
+    """Decision 5.4: degradation lives in the body; HTTP stays 200."""
+    with make_client(tmp_path, mem_mode="stale", inf_mode="stale") as client:
+        for path, source, data in (
+            ("/api/v1/memory", "memory", MEM_DATA),
+            ("/api/v1/inference", "inference", INF_DATA),
+        ):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            body = resp.json()
+            check_envelope(body, source)
+            assert body["ok"] is False and body["stale"] is True
+            assert body["error"] == "boom"
+            assert body["data"] == data  # last good value
+
+
+def test_never_succeeded_has_null_data(tmp_path):
+    with make_client(tmp_path, mem_mode="never", inf_mode="never") as client:
+        for path, source in (("/api/v1/memory", "memory"), ("/api/v1/inference", "inference")):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            body = resp.json()
+            check_envelope(body, source)
+            assert body["ok"] is False and body["stale"] is True
+            assert body["data"] is None
+
+
+# -- history endpoints ---------------------------------------------------------
+
+def seed_store(tmp_path) -> HistoryStore:
+    store = HistoryStore(tmp_path / "seeded.db")
+    now = int(time.time())
+    # 90 raw samples at 5 s intervals ~2 h ago, aligned to a minute boundary
+    # (all older than 1 h -> downsampled to 8 one-minute buckets)
+    base = (now // 60) * 60 - 2 * 3600
+    for i in range(90):
+        store.insert_memory(base + i * 5, 40_000_000_000 + i, 134_314_057_728, 88_000_000_000)
+        store.insert_inference(base + i * 5, 100.0 + i, 50.0, 0.5, 1)
+    # a few fresh samples inside the last hour
+    for i in range(5):
+        store.insert_memory(now - i * 5, 41_000_000_000, 134_314_057_728, None)
+        store.insert_inference(now - i * 5, 200.0, 60.0, 0.6, 0)
+    return store
+
+
+def test_memory_history_shape_and_downsampling(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/memory/history", params={"window": "6h"}).json()
+        check_envelope(body, "memory")
+        assert body["window"] == "6h"
+        points = body["points"]
+        assert len(points) > 0
+        # chronological (oldest first)
+        assert [p["t"] for p in points] == sorted(p["t"] for p in points)
+        # 90 samples over 450 s older than 1 h -> 8 one-minute buckets,
+        # + 5 seeded fresh points + 1 written by the app's first collection
+        assert len(points) == 8 + 5 + 1
+        for p in points:
+            assert set(p) == {"t", "used_bytes", "model_allocated_bytes"}
+            assert p["t"].endswith("Z")
+            assert p["used_bytes"] is None or isinstance(p["used_bytes"], int)
+            assert p["model_allocated_bytes"] is None or isinstance(p["model_allocated_bytes"], int)
+
+
+def test_inference_history_shape(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/inference/history", params={"window": "1h"}).json()
+        check_envelope(body, "inference")
+        assert body["window"] == "1h"
+        for p in body["points"]:
+            assert set(p) == {"t", "prompt_tokens_per_s", "generated_tokens_per_s",
+                              "kv_cache_usage_ratio", "in_flight"}
+            assert p["in_flight"] is None or isinstance(p["in_flight"], int)
+
+
+def test_history_window_default_and_all_values(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        assert client.get("/api/v1/memory/history").json()["window"] == "1h"
+        for window in ("1h", "6h", "24h", "7d"):
+            for path in ("/api/v1/memory/history", "/api/v1/inference/history"):
+                resp = client.get(path, params={"window": window})
+                assert resp.status_code == 200, (path, window)
+                assert resp.json()["window"] == window
+
+
+def test_history_bad_window_is_422(tmp_path):
+    with make_client(tmp_path) as client:
+        for path in ("/api/v1/memory/history", "/api/v1/inference/history"):
+            assert client.get(path, params={"window": "bad"}).status_code == 422

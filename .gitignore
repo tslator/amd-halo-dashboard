@@ -5,3 +5,10 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Python backend
+backend/.venv/
+__pycache__/
+*.pyc
+backend/*.db-wal
+backend/*.db-shm

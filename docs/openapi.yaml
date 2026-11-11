@@ -1,0 +1,345 @@
+openapi: 3.1.0
+info:
+  title: AMD Halo Dashboard API
+  version: 1.0.0
+  description: |
+    Read-only telemetry API for the AMD AI Halo dashboard (Phase 1 contract,
+    bead ahd-4ck). Conventions locked by `docs/decisions.md`:
+
+    - 5.3 — paths under `/api/v1/...`; all timestamps ISO-8601 UTC (`Z`);
+      all memory values in **bytes** (the UI formats units).
+    - 5.4 — every collector response is a *source result object* carrying
+      `source`, `ok`, and `stale`. On collector failure the backend serves
+      the **last good value** with `stale: true` and `ok: false` plus an
+      `error` string; HTTP status stays **200** (degradation is expressed in
+      the body, not the status code). Only a backend-internal fault yields
+      500.
+    - 4.2 — history is sampled every 5 s, retained 7 days; points older
+      than ~1 h are downsampled (per-minute means) server-side.
+    - The backend binds `127.0.0.1:8777`; nginx (`:8081`) proxies `/api/`
+      to it and serves the static UI. Plain HTTP, LAN-only, no auth
+      (decisions 6.1–6.3).
+servers:
+  - url: http://amd-halo.local:8081
+    description: nginx front door on the inference server
+  - url: http://127.0.0.1:8777
+    description: backend direct (localhost only)
+
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      summary: Aggregate service + source health
+      description: |
+        Liveness of the dashboard backend itself plus the state of each
+        collector source. `status` is `ok` when every source is `ok`,
+        otherwise `degraded`. Always 200 while the backend process is up.
+      responses:
+        "200":
+          description: Backend is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/v1/memory:
+    get:
+      operationId: getMemory
+      summary: Latest unified-memory snapshot
+      description: |
+        Sources (spike 1, `docs/spike-1-memory-split.md`): unified total
+        from `/proc/meminfo` (`used = MemTotal − MemAvailable`, never
+        `MemFree`); model allocation = summed `VmRSS` of host-visible
+        `flash_serve` engine processes. When `flash_serve` is not running,
+        `model_*` fields are `null` (this is a valid idle state, not an
+        error). If meminfo itself fails, last good value is served with
+        `stale: true`.
+      responses:
+        "200":
+          description: Memory snapshot (possibly stale/degraded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryResult"
+
+  /api/v1/inference:
+    get:
+      operationId: getInference
+      summary: Latest inference-runtime snapshot
+      description: |
+        Sources (spike 2, `docs/spike-2-halogen-metrics.md`): Halogen
+        `GET /health` (model, busy/idle, queue) + `GET /metrics`
+        (Prometheus text). Throughput gauges are averages **since the
+        previous scrape** by the backend sampler (5 s interval). When the
+        runtime is unreachable, last good value is served with
+        `stale: true`, `ok: false`.
+      responses:
+        "200":
+          description: Inference snapshot (possibly stale/degraded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InferenceResult"
+
+  /api/v1/memory/history:
+    get:
+      operationId: getMemoryHistory
+      summary: Memory history over a bounded window
+      parameters:
+        - $ref: "#/components/schemas/WindowParam"
+      responses:
+        "200":
+          description: Downsampled memory history points (newest last).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryHistoryResult"
+        "422":
+          description: Invalid `window` value.
+
+  /api/v1/inference/history:
+    get:
+      operationId: getInferenceHistory
+      summary: Inference history over a bounded window
+      parameters:
+        - $ref: "#/components/schemas/WindowParam"
+      responses:
+        "200":
+          description: Downsampled inference history points (newest last).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InferenceHistoryResult"
+        "422":
+          description: Invalid `window` value.
+
+components:
+  schemas:
+    WindowParam:
+      name: window
+      in: query
+      required: false
+      description: |
+        History window. Default `1h`. Points older than ~1 h are
+        downsampled to per-minute means (decision 4.2).
+      schema:
+        type: string
+        enum: [1h, 6h, 24h, 7d]
+        default: 1h
+
+    SourceStatus:
+      type: object
+      description: |
+        Common envelope for every collector result (decision 5.4).
+        `ok=false` + `stale=true` means `data` is the last good value, not
+        a fresh reading. `error` is a short human-readable reason, present
+        only when `ok=false`.
+      required: [source, ok, stale, timestamp]
+      properties:
+        source:
+          type: string
+          enum: [memory, inference]
+        ok:
+          type: boolean
+        stale:
+          type: boolean
+        error:
+          type: ["string", "null"]
+        timestamp:
+          type: string
+          format: date-time
+          description: >
+            Collection time of the data in `data` (ISO-8601 UTC). On a
+            stale response this is the time of the *last good* reading.
+
+    MemoryData:
+      type: object
+      description: Unified-memory snapshot, all sizes in bytes.
+      required: [total_bytes, used_bytes, available_bytes]
+      properties:
+        total_bytes:
+          type: integer
+          description: MemTotal (unified CPU/GPU memory).
+        used_bytes:
+          type: integer
+          description: MemTotal − MemAvailable.
+        available_bytes:
+          type: integer
+          description: MemAvailable.
+        model_allocated_bytes:
+          type: ["integer", "null"]
+          description: >
+            Sum of VmRSS over flash_serve engine processes; null when no
+            engine process is running.
+        model_file_backed_bytes:
+          type: ["integer", "null"]
+          description: >
+            smaps_rollup Private_Clean (mmap'd weights). Null when
+            unavailable (engine down or smaps unreadable).
+        model_anonymous_bytes:
+          type: ["integer", "null"]
+          description: >
+            smaps_rollup Private_Dirty + Anonymous (KV pool + prompt cache
+            + runtime). Null when unavailable.
+
+    InferenceData:
+      type: object
+      description: >
+        Halogen runtime snapshot. Field names mirror the spike-2 series;
+        see docs/spike-2-halogen-metrics.md for provenance.
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [idle, busy]
+          description: Derived from /health "busy" flag.
+        model:
+          type: ["string", "null"]
+        version_api:
+          type: ["string", "null"]
+        version_engine:
+          type: ["string", "null"]
+        slots:
+          type: ["integer", "null"]
+        in_flight:
+          type: ["integer", "null"]
+        queued:
+          type: ["integer", "null"]
+        prompt_tokens_per_s:
+          type: ["number", "null"]
+          description: >
+            llamacpp:prompt_tokens_seconds — average since the previous
+            backend scrape (~5 s window).
+        generated_tokens_per_s:
+          type: ["number", "null"]
+          description: >
+            llamacpp:predicted_tokens_seconds — same since-last-scrape
+            caveat.
+        prompt_tokens_total:
+          type: ["integer", "null"]
+        tokens_predicted_total:
+          type: ["integer", "null"]
+        requests_total:
+          type: ["integer", "null"]
+        kv_cache_tokens:
+          type: ["integer", "null"]
+        kv_cache_total_tokens:
+          type: ["integer", "null"]
+          description: KV pool size (llamacpp:kv_cache_tokens capacity).
+        kv_cache_usage_ratio:
+          type: ["number", "null"]
+          description: llamacpp:kv_cache_usage_ratio (0..1).
+        prompt_cache_bytes:
+          type: ["integer", "null"]
+          description: halogen:cache_bytes (live prompt cache).
+
+    MemoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - $ref: "#/components/schemas/MemoryData"
+                - type: "null"
+              description: >
+                Null only if the collector has *never* succeeded; otherwise
+                the last good value (with stale:true on failure).
+
+    InferenceResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - $ref: "#/components/schemas/InferenceData"
+                - type: "null"
+
+    MemoryHistoryPoint:
+      type: object
+      required: [t]
+      properties:
+        t:
+          type: string
+          format: date-time
+        used_bytes:
+          type: ["integer", "null"]
+        model_allocated_bytes:
+          type: ["integer", "null"]
+
+    InferenceHistoryPoint:
+      type: object
+      required: [t]
+      properties:
+        t:
+          type: string
+          format: date-time
+        prompt_tokens_per_s:
+          type: ["number", "null"]
+        generated_tokens_per_s:
+          type: ["number", "null"]
+        kv_cache_usage_ratio:
+          type: ["number", "null"]
+        in_flight:
+          type: ["integer", "null"]
+
+    MemoryHistoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          required: [window, points]
+          properties:
+            source:
+              const: memory
+            window:
+              type: string
+              enum: [1h, 6h, 24h, 7d]
+            points:
+              type: array
+              description: Chronological (oldest first).
+              items:
+                $ref: "#/components/schemas/MemoryHistoryPoint"
+
+    InferenceHistoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          required: [window, points]
+          properties:
+            source:
+              const: inference
+            window:
+              type: string
+              enum: [1h, 6h, 24h, 7d]
+            points:
+              type: array
+              description: Chronological (oldest first).
+              items:
+                $ref: "#/components/schemas/InferenceHistoryPoint"
+
+    HealthResponse:
+      type: object
+      required: [status, time, sources]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        time:
+          type: string
+          format: date-time
+        sources:
+          type: array
+          items:
+            type: object
+            required: [source, ok, stale]
+            properties:
+              source:
+                type: string
+                enum: [memory, inference]
+              ok:
+                type: boolean
+              stale:
+                type: boolean
+              error:
+                type: ["string", "null"]
