@@ -27,6 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/tslator/amd-halo-dashboard/HEAD/ins
 >   https://raw.githubusercontent.com/tslator/amd-halo-dashboard/HEAD/install.sh \
 >   | sudo REPO_URL="https://x-access-token:${TOKEN}@github.com/tslator/amd-halo-dashboard.git" bash -s -- --version v0.1.0
 > ```
+> 
+> **NOTE: Paste token into command line silently using `read -rs TOKEN`, pasting the token into the prompt.**
 >
 > (`REPO_URL` is a documented env override the installer uses for its
 > clone; the token passes through `sudo` as a command-line assignment.
