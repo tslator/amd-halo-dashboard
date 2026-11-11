@@ -32,7 +32,7 @@ runtime: it never starts, stops, or reloads models.
 | 2.3 | Multi-model | Single model at a time in v1; per-model breakdown is Phase 5 backlog |
 | 2.4 | Lifecycle | Read-only; dashboard never controls the runtime |
 | 3.1 | Memory semantics | Unified memory total **plus** model-allocated breakdown |
-| 3.2 | Memory sources | Halogen self-report (model allocations) + `/proc/meminfo` (system view); `rocm-smi`/sysfs only as spike-validated fallbacks |
+| 3.2 | Memory sources | **Resolved (ahd-c1o)**: `/proc/meminfo` (unified total) + engine process RSS (model allocation); Halogen self-report demoted to KV/prompt-cache detail; `rocm-smi` & cgroup stats rejected — see `docs/spike-1-memory-split.md` |
 | 3.3 | Per-process attribution | Not required |
 | 4.1 | History | Required in v1, 7-day retention |
 | 4.2 | Sampling | 5 s interval; small loss on restart acceptable; downsample older points |
@@ -64,8 +64,11 @@ runtime: it never starts, stops, or reloads models.
 
 ## Implications for later phases
 
-- Phase 1 Spike 1 must validate the unified-memory split on real Halo
-  hardware (Halogen self-report vs `/proc/meminfo` vs `rocm-smi`).
+- Phase 1 Spike 1 (ahd-c1o) is done — split validated on live Halo
+  (`docs/spike-1-memory-split.md`): unified total from `/proc/meminfo`
+  (`MemTotal − MemAvailable`), model allocation from engine process RSS;
+  `rocm-smi` and cgroup/podman memory stats rejected as sources. The
+  Phase 2 memory collector polls meminfo + `flash_serve` RSS locally.
 - Phase 1 Spike 2 (ahd-8ez) is done — Halogen's surface is confirmed
   (`docs/spike-2-halogen-metrics.md`); the Phase 2 inference adapter polls
   `/health` + `/metrics` on the nginx-proxied base URL

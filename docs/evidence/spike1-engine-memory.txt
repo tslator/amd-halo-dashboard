@@ -1,0 +1,17 @@
+flash_serve PID: 117975
+Rss:            86434516 kB
+Shared_Clean:      10840 kB
+Private_Clean:  81977580 kB
+Private_Dirty:   4446096 kB
+Anonymous:       3456404 kB
+=== cgroup ===
+memory.current: 11146883072
+anon 4075134976
+file 6810603520
+file_mapped 6715199488
+=== model files ===
+total 113284M
+-rw-rw-r-- 1 tim tim 48829M Nov  7 08:47 qwen38-flash-next-ngram.hgn
+-rw-rw-r-- 1 tim tim 63599M Nov  7 08:49 qwen38-flash-next-v2.hgn
+-rw-rw-r-- 1 tim tim   857M Nov  7 08:52 qwen38-flash-next-vision.hgn
+drwxrwxr-x 1 tim tim     1M Nov  7 08:32 tokenizer
