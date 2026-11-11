@@ -1,0 +1,3 @@
+# Dev-only dependencies (tests). Install on top of requirements.txt:
+#   backend/.venv/bin/pip install -r backend/requirements-dev.txt
+pytest>=8

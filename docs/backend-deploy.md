@@ -20,6 +20,8 @@ git clone <repo-url> /opt/halo-dashboard
 cd /opt/halo-dashboard
 python3 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements.txt
+# Optional, only needed to run the tests in section 6:
+backend/.venv/bin/pip install -r backend/requirements-dev.txt
 ```
 
 Python 3.12+ (developed on 3.14). No other system deps — the store uses
@@ -94,6 +96,9 @@ Expectations:
 
 ## 6. Tests
 
+`pytest` is a dev-only dependency, not in `requirements.txt`; install
+`backend/requirements-dev.txt` (section 1) before running:
+
 ```bash
 backend/.venv/bin/python -m pytest backend/tests -q
 ```
@@ -104,3 +109,11 @@ backend/.venv/bin/python -m pytest backend/tests -q
   survives restarts by reopening. Pruning (>7 d) runs in-process hourly-ish.
 - No backups (decision 7.6). To reset history: stop the service, delete
   the `.db`/`.db-wal`/`.db-shm` files, start again.
+
+## 8. Deploy log
+
+- 2026-11-11: first production deploy to `amd-halo.local` per sections
+  1–6. All steps passed (26/26 tests) after installing
+  `backend/requirements-dev.txt` into the service venv. Service
+  `halo-dashboard-backend` enabled and running; SQLite at
+  `/var/lib/halo-dashboard/halo-dashboard.db`.
