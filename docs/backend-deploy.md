@@ -12,8 +12,11 @@ public interface. LAN-only, plain HTTP, no auth (decisions 6.1–6.3).
 ```bash
 sudo mkdir -p /opt/halo-dashboard
 sudo chown "$USER" /opt/halo-dashboard
-rsync -a --exclude .git ./ ~/../target 2>/dev/null || true   # or git clone
-# typical: clone/copy the repo to /opt/halo-dashboard, then:
+# Get the repo into /opt/halo-dashboard, either:
+#   A) clone on the Halo:
+git clone <repo-url> /opt/halo-dashboard
+#   B) or copy from the dev machine (run there, not over SSH):
+#   rsync -a --exclude .git --exclude .venv ./ amd-halo.local:/opt/halo-dashboard/
 cd /opt/halo-dashboard
 python3 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements.txt
