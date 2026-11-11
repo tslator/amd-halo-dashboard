@@ -28,7 +28,7 @@ runtime: it never starts, stops, or reloads models.
 | 1.2 | Goal | Learning project; "done" = live metrics end-to-end, history persisted, failure modes understood |
 | 1.3 | v1 views | Memory gauge, memory history, inference throughput, inference history, model status (all five) |
 | 2.1 | Runtime | Halogen (podman + systemd user service), OpenAPI-compatible, nginx-proxied on the inference server |
-| 2.2 | Metrics endpoints | **Deferred → ahd-8ez**: confirm Halogen's live metrics surface in Phase 1 Spike 2 |
+| 2.2 | Metrics endpoints | **Resolved (ahd-8ez)**: `GET /health` (model, busy/idle, version) + `GET /metrics` (Prometheus: throughput, KV cache, queue); see `docs/spike-2-halogen-metrics.md` |
 | 2.3 | Multi-model | Single model at a time in v1; per-model breakdown is Phase 5 backlog |
 | 2.4 | Lifecycle | Read-only; dashboard never controls the runtime |
 | 3.1 | Memory semantics | Unified memory total **plus** model-allocated breakdown |
@@ -60,15 +60,16 @@ runtime: it never starts, stops, or reloads models.
 
 | Bead | Item | Phase |
 |------|------|-------|
-| ahd-8ez | Confirm Halogen's actual metrics endpoints (throughput, loaded model, idle/busy) against the live OpenAPI surface | 1 (Spike 2) |
 | ahd-9cj | nginx site config for the dashboard (static root + `/api/` proxy alongside existing Halogen proxy) | 4 |
 
 ## Implications for later phases
 
 - Phase 1 Spike 1 must validate the unified-memory split on real Halo
   hardware (Halogen self-report vs `/proc/meminfo` vs `rocm-smi`).
-- Phase 1 Spike 2 (ahd-8ez) gates the inference adapter design — the OpenAPI
-  spec for our own API can proceed in parallel.
+- Phase 1 Spike 2 (ahd-8ez) is done — Halogen's surface is confirmed
+  (`docs/spike-2-halogen-metrics.md`); the Phase 2 inference adapter polls
+  `/health` + `/metrics` on the nginx-proxied base URL
+  `http://amd-halo.local:8080`.
 - Phase 2 backend targets deployment on the inference server as a systemd
   unit (user or system — decide in Phase 2; Halogen itself runs as a user
   service), bound to localhost; nginx on the same host fronts it.
