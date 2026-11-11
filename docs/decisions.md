@@ -60,7 +60,7 @@ runtime: it never starts, stops, or reloads models.
 
 | Bead | Item | Phase |
 |------|------|-------|
-| ahd-9cj | nginx site config for the dashboard (static root + `/api/` proxy alongside existing Halogen proxy) | 4 |
+| ahd-9cj | nginx site config for the dashboard (static root + `/api/` proxy alongside existing Halogen proxy) — **done**: `deploy/nginx/halo-dashboard.conf` (dashboard on `:8081`, backend upstream `127.0.0.1:8777`, web root `/srv/halo-dashboard`); runbook `docs/nginx-setup.md` | 4 |
 
 ## Implications for later phases
 
@@ -73,5 +73,8 @@ runtime: it never starts, stops, or reloads models.
 - Phase 2 backend targets deployment on the inference server as a systemd
   unit (user or system — decide in Phase 2; Halogen itself runs as a user
   service), bound to localhost; nginx on the same host fronts it.
-- Phase 4 (ahd-9cj) adds the dashboard's nginx server blocks next to the
-  existing Halogen proxy; no TLS/auth work needed.
+- Phase 4 (ahd-9cj) is done: `deploy/nginx/halo-dashboard.conf` adds the
+  dashboard server block on `:8081` next to the existing Halogen proxy
+  (`:8080`, untouched); no TLS/auth work needed. The Phase 2 systemd unit
+  must bind the backend to `127.0.0.1:8777` (or the nginx `upstream`
+  changes to match); Phase 3 statics deploy to `/srv/halo-dashboard`.
