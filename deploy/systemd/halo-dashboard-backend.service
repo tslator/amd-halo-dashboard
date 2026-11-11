@@ -37,10 +37,13 @@ Type=exec
 User=halo-dashboard
 Group=halo-dashboard
 WorkingDirectory=/opt/halo-dashboard/backend
-EnvironmentFile=-/etc/default/halo-dashboard
+# Defaults first, env file second: systemd applies these in order and
+# later assignments win, so /etc/default/halo-dashboard can override
+# every HALO_* variable (ahd-0sy).
 Environment=HALO_DB_PATH=/var/lib/halo-dashboard/halo-dashboard.db
 Environment=HALO_BIND_HOST=127.0.0.1
 Environment=HALO_BIND_PORT=8777
+EnvironmentFile=-/etc/default/halo-dashboard
 ExecStart=/opt/halo-dashboard/backend/.venv/bin/uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
 Restart=on-failure
 RestartSec=2

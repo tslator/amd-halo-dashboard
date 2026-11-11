@@ -38,7 +38,9 @@ stdlib `sqlite3`, the metrics parser is hand-rolled (no prometheus lib).
 | `HALO_RETENTION_DAYS` | `7` | history retention (decision 4.1) |
 
 For systemd, put overrides in `/etc/default/halo-dashboard`
-(`KEY=value` lines; the unit loads it via `EnvironmentFile=-`).
+(`KEY=value` lines, `root:root` 644; the unit loads it via
+`EnvironmentFile=-`). The unit's built-in defaults are assigned *before*
+the env file, so every variable above can be overridden there.
 
 ## 3. Manual run (foreground, for smoke testing)
 
