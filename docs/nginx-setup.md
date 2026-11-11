@@ -13,11 +13,29 @@ Config file: `deploy/nginx/halo-dashboard.conf`.
 Posture: plain HTTP, no auth, LAN-only trust boundary (decisions 6.1/6.2/6.3).
 This config is additive — it does not modify the existing Halogen proxy.
 
+## Client access (production)
+
+This is the **only** URL LAN clients need. Open it directly in a browser —
+nothing runs on the client, and no query-string override is involved:
+
+```
+http://amd-halo.local:8082/
+```
+
+nginx serves the static frontend and proxies `/api/` to the backend
+same-origin, so the frontend's default `API_BASE = /api/v1` works as-is
+(`frontend/app.js`). The `?api=` override and the local static-server +
+uvicorn setup in `docs/mvp-demo.md` exist **only** for dev-machine
+iteration on uncommitted code — they are not a client access path.
+
+Verified from a client machine 2026-11-11: `/` → 200 and
+`/api/v1/health` → `status: ok` (both sources fresh).
+
 ## Ports & paths
 
 | Thing | Value | Where it's set |
 |---|---|---|
-| Dashboard UI + API (nginx) | `:8081` | `listen` in `halo-dashboard.conf` |
+| Dashboard UI + API (nginx) | `:8082` | `listen` in `halo-dashboard.conf` |
 | Halogen proxy (pre-existing, untouched) | `:8080` → `127.0.0.1:18080` | existing site file |
 | Dashboard backend (Phase 2, FastAPI) | bound `127.0.0.1:8777` | `upstream` in `halo-dashboard.conf` + Phase 2 systemd unit |
 | Static web root | `/srv/halo-dashboard` | `root` in `halo-dashboard.conf` |
@@ -30,37 +48,62 @@ If the Phase 2 backend lands on a different localhost port, change the
 - Phase 2 backend running and listening on `127.0.0.1:8777` (nginx starts
   fine without it; `/api/` returns 502 until the backend is up).
 - Phase 3 static UI files deployed to `/srv/halo-dashboard`, read-only for
-  nginx, e.g.:
+  nginx. The statics are the repo's `frontend/` directory (vanilla JS +
+  vendored Chart.js, no build step, decision 7.3), so it deploys verbatim.
+
+  If the repo is not checked out on the server, copy the needed pieces from
+  the dev machine first (from the repo root there):
+
+  ```bash
+  scp -o BatchMode=yes -r frontend deploy/nginx amd-halo.local:halo-deploy/
+  ```
+
+  Then, on the server, **from the directory that contains `frontend/`**
+  (repo root, or `~/halo-deploy/` after the copy above):
 
   ```bash
   sudo install -d -o root -g root -m 755 /srv/halo-dashboard
-  sudo cp -r <ui-files>/. /srv/halo-dashboard/
+  sudo cp -r frontend/. /srv/halo-dashboard/    # trailing /. copies contents
   sudo find /srv/halo-dashboard -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} +
   ```
 
 ## Install / update
 
+Run from the repo root (or adjust the source path; the file lives at
+`deploy/nginx/halo-dashboard.conf`):
+
 ```bash
-sudo cp halo-dashboard.conf /etc/nginx/sites-available/halo-dashboard.conf
+sudo cp deploy/nginx/halo-dashboard.conf /etc/nginx/sites-available/halo-dashboard.conf
 sudo ln -sf /etc/nginx/sites-available/halo-dashboard.conf /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
 `nginx -t` must pass before reload; on failure nothing changes in nginx
 (edit the file, re-test). If the host has IPv6 disabled, remove the
-`listen [::]:8081;` line.
+`listen [::]:8082;` line.
+
+> **Port note:** the dashboard originally used `:8081`, but Open WebUI on
+> the server binds `127.0.0.1:8081`, which makes nginx's bind fail with
+> `EADDRINUSE` on reload — silently, because nginx keeps serving its old
+> config when a reload fails to bind. `:8082` is free. If a reload ever
+> appears to do nothing, check `journalctl -u nginx` for bind errors and
+> `ss -tlnp | grep <port>` for port squatting.
 
 ## Verify
 
 From a client machine on the LAN:
 
 ```bash
-curl -I http://amd-halo.local:8081/              # 200, Cache-Control: no-cache, CSP
-curl -s http://amd-halo.local:8081/api/v1/health # backend JSON, Cache-Control: no-store
+curl -I http://amd-halo.local:8082/              # 200, Cache-Control: no-cache, CSP
+curl -s http://amd-halo.local:8082/api/v1/health # backend JSON, Cache-Control: no-store
 ```
 
 Expected behavior when the backend is down: `/api/` → `502` (nginx front
 doesn't depend on backend health); the UI shows its stale/error state.
+
+> Use `curl -s` (GET), not `curl -I` (HEAD), for `/api/` endpoints: the
+> FastAPI backend answers 405 Method Not Allowed on HEAD. Static files
+> accept HEAD.
 
 ## Rollback
 

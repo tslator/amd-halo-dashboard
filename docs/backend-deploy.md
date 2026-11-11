@@ -3,7 +3,7 @@
 The Phase 2 backend is a Python 3 + FastAPI service (decision 7.2) that
 collects memory + Halogen inference metrics, samples them every 5 s into
 SQLite (decision 4.x), and serves `docs/openapi.yaml` on
-`127.0.0.1:8777`. nginx (`:8081`) is the LAN front door
+`127.0.0.1:8777`. nginx (`:8082`) is the LAN front door
 (`deploy/nginx/halo-dashboard.conf`); the backend itself never binds a
 public interface. LAN-only, plain HTTP, no auth (decisions 6.1–6.3).
 
@@ -85,7 +85,9 @@ curl -s localhost:8777/api/v1/inference | python3 -m json.tool
 curl -s 'localhost:8777/api/v1/memory/history?window=1h' | python3 -m json.tool
 curl -s 'localhost:8777/api/v1/inference/history?window=1h' | python3 -m json.tool
 # through nginx once Phase 4 is deployed:
-curl -s localhost:8081/api/v1/health
+curl -s localhost:8082/api/v1/health
+# from any LAN client (nothing needs to run on the client):
+curl -s http://amd-halo.local:8082/api/v1/health
 ```
 
 Expectations:
@@ -123,3 +125,9 @@ cd backend && uv run pytest -q
   `backend/requirements-dev.txt` into the service venv. Service
   `halo-dashboard-backend` enabled and running; SQLite at
   `/var/lib/halo-dashboard/halo-dashboard.db`.
+- 2026-11-11: production client path verified from a LAN client — the
+  browser loads `http://amd-halo.local:8082/` with nothing running on the
+  client; `/api/v1/*` is served same-origin through nginx (`/` → 200,
+  `health` → `status: ok`). The local `:8021` static server + `?api=`
+  override flow (`docs/mvp-demo.md`) is dev-machine-only and not a client
+  access path.

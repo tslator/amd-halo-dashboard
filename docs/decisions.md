@@ -60,7 +60,7 @@ runtime: it never starts, stops, or reloads models.
 
 | Bead | Item | Phase |
 |------|------|-------|
-| ahd-9cj | nginx site config for the dashboard (static root + `/api/` proxy alongside existing Halogen proxy) — **done**: `deploy/nginx/halo-dashboard.conf` (dashboard on `:8081`, backend upstream `127.0.0.1:8777`, web root `/srv/halo-dashboard`); runbook `docs/nginx-setup.md` | 4 |
+| ahd-9cj | nginx site config for the dashboard (static root + `/api/` proxy alongside existing Halogen proxy) — **done**: `deploy/nginx/halo-dashboard.conf` (dashboard on `:8082`, backend upstream `127.0.0.1:8777`, web root `/srv/halo-dashboard`); runbook `docs/nginx-setup.md`. Port moved 8081→8082 at deploy time: Open WebUI binds `127.0.0.1:8081` on the server | 4 |
 
 ## Implications for later phases
 
@@ -77,7 +77,15 @@ runtime: it never starts, stops, or reloads models.
   unit (user or system — decide in Phase 2; Halogen itself runs as a user
   service), bound to localhost; nginx on the same host fronts it.
 - Phase 4 (ahd-9cj) is done: `deploy/nginx/halo-dashboard.conf` adds the
-  dashboard server block on `:8081` next to the existing Halogen proxy
-  (`:8080`, untouched); no TLS/auth work needed. The Phase 2 systemd unit
+  dashboard server block on `:8082` next to the existing Halogen proxy
+  (`:8080`, untouched; `:8081` is Open WebUI); no TLS/auth work needed. The
+  Phase 2 systemd unit
   must bind the backend to `127.0.0.1:8777` (or the nginx `upstream`
   changes to match); Phase 3 statics deploy to `/srv/halo-dashboard`.
+- Client access (verified from a LAN client 2026-11-11): the single
+  production URL is `http://amd-halo.local:8082/` — nginx serves the
+  statics and proxies `/api/` same-origin, so clients run nothing locally
+  and the frontend's default `API_BASE = /api/v1` applies unchanged. The
+  `?api=` override flow (`docs/mvp-demo.md`, `:8021` static server +
+  local backend on `:8777`) is strictly for dev-machine iteration and is
+  not a client access path.

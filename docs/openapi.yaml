@@ -16,11 +16,11 @@ info:
       500.
     - 4.2 — history is sampled every 5 s, retained 7 days; points older
       than ~1 h are downsampled (per-minute means) server-side.
-    - The backend binds `127.0.0.1:8777`; nginx (`:8081`) proxies `/api/`
+    - The backend binds `127.0.0.1:8777`; nginx (`:8082`) proxies `/api/`
       to it and serves the static UI. Plain HTTP, LAN-only, no auth
       (decisions 6.1–6.3).
 servers:
-  - url: http://amd-halo.local:8081
+  - url: http://amd-halo.local:8082
     description: nginx front door on the inference server
   - url: http://127.0.0.1:8777
     description: backend direct (localhost only)

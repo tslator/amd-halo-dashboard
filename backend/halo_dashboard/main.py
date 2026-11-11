@@ -1,6 +1,6 @@
 """FastAPI app implementing docs/openapi.yaml (bead ahd-hvp).
 
-Binds 127.0.0.1:8777 (nginx on :8081 is the LAN front door; decisions
+Binds 127.0.0.1:8777 (nginx on :8082 is the LAN front door; decisions
 6.1–6.3: LAN-only, plain HTTP, no auth). The sampler task is managed by
 the app lifespan: it starts on startup, collects immediately, then polls
 every HALO_SAMPLE_INTERVAL_S seconds.

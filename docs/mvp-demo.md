@@ -1,5 +1,11 @@
 # MVP Demo Runbook (ahd-8hz)
 
+> **Scope: dev machine only.** This runbook exercises the stack locally
+> while iterating on uncommitted code. For normal use, any LAN client just
+> opens the production URL — `http://amd-halo.local:8082/` — with nothing
+> running locally (nginx serves the UI and proxies `/api/` same-origin;
+> see `docs/nginx-setup.md`, "Client access").
+
 Demonstrates all five v1 views (decision 1.3) end-to-end on the dev machine,
 using the live Halogen at `amd-halo.local:8080` plus the degraded-mode
 contract (decision 5.4). Validated 2026-11-11; raw payloads in
@@ -25,8 +31,16 @@ python3 -m http.server 8021 -d frontend
 Open <http://localhost:8021/?api=http://127.0.0.1:8777> — the `?api=`
 override points the polling client at the backend cross-origin (CORS is
 permissive by design; LAN-only trust boundary, decisions 6.1–6.3). In
-production nginx serves both same-origin at `:8081` and no override is
+production nginx serves both same-origin at `:8082` and no override is
 needed (`deploy/nginx/halo-dashboard.conf`).
+
+> **Gotcha:** opening `http://localhost:8021/` *without* the `?api=`
+> override makes the frontend poll same-origin `/api/v1/...`, which a bare
+> static server cannot serve — expect a `404` in the `http.server` log
+> every 3 s per endpoint. That is a missing override, not a backend
+> failure. The page footer echoes the active API base (`#api-base`);
+> here it must read `http://127.0.0.1:8777/api/v1`. The override is read
+> once at page load, so it must stay in the URL (bookmarks included).
 
 ## 3. Verify the API (curl)
 
