@@ -100,7 +100,16 @@ From a client machine on the LAN:
 ```bash
 curl -I http://amd-halo.local:8082/              # 200, Cache-Control: no-cache, CSP
 curl -s http://amd-halo.local:8082/api/v1/health # backend JSON, Cache-Control: no-store
+curl -N http://amd-halo.local:8082/api/v1/stream # SSE: text/event-stream, one `snapshot`
+                                                 # event per ~5 s tick; Ctrl-C to stop
 ```
+
+`curl -N` disables curl's own buffering so events print as they arrive.
+Expect `Content-Type: text/event-stream`, an `event: snapshot` + `data:`
+pair every ~5 s, and `: ping` heartbeat comment lines between ticks. If
+events arrive in bursts instead of one-by-one, the SSE `location` block
+didn't reload (see Install / update). If the stream returns 503, the
+backend's `HALO_MAX_STREAMS` subscriber cap is reached.
 
 Expected behavior when the backend is down: `/api/` → `502` (nginx front
 doesn't depend on backend health); the UI shows its stale/error state.
@@ -122,6 +131,18 @@ The Halogen proxy on `:8080` is untouched throughout.
 
 - API path is preserved verbatim (`/api/v1/...` reaches the backend
   unchanged, per decision 5.3).
+- **SSE stream (`/api/v1/stream`, ahd-zml):** served by a dedicated
+  exact-match `location = /api/v1/stream` block, *not* the generic
+  `/api/` one. The generic block's `proxy_read_timeout 10s` would 504 any
+  stream idle past 10 s, and nginx buffers proxied responses by default,
+  which batches SSE events so the UI looks frozen. The SSE block sets
+  `proxy_buffering off`, `proxy_cache off`, and 3600 s send/read timeouts;
+  the backend's heartbeat comments (`HALO_STREAM_HEARTBEAT_S`) keep bytes
+  flowing between 5 s ticks. Because `add_header` does not inherit into a
+  location that declares its own, the `no-store` / `nosniff` / CSP header
+  trio is repeated in that block — keep the two in sync if either changes.
+  Rollback of the SSE transport is frontend + this file only; the polling
+  endpoints stay (decision 5.1 as amended).
 - Cache posture: `no-store` on `/api/` (telemetry must never be cached);
   `no-cache` (revalidate) on static files because the frontend has no
   build-step fingerprinting (decision 7.3).

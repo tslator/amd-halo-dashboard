@@ -4,7 +4,8 @@ The contract tests in ``test_api_contract.py`` encode hand-written
 expectations, so the YAML and the code could drift in opposite directions
 while the suite stayed green. This module closes that loop: every endpoint
 response is validated against the schema the YAML actually declares, and a
-payload with an undeclared field must fail.
+payload with an undeclared field must fail. The SSE stream's declared
+``text/event-stream`` schema is held to the same rule (ahd-zml.5).
 """
 
 from pathlib import Path
@@ -45,17 +46,30 @@ def resolve(node):
     return node
 
 
+def merge_all_of(schema: dict) -> dict:
+    """Flatten a top-level ``allOf`` (SourceStatus + per-endpoint extras)."""
+    if "allOf" not in schema:
+        return schema
+    merged: dict = {"type": "object", "properties": {}, "required": []}
+    for part in schema["allOf"]:
+        merged["properties"].update(part.get("properties", {}))
+        merged["required"].extend(part.get("required", []))
+    return merged
+
+
 def response_schema(path: str) -> dict:
-    """Merged schema for a GET endpoint's 200 response."""
+    """Merged schema for a GET endpoint's 200 JSON response."""
     media = SPEC["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
-    schema = resolve(media["schema"])
-    if "allOf" in schema:  # SourceStatus + the per-endpoint extra fields
-        merged: dict = {"type": "object", "properties": {}, "required": []}
-        for part in schema["allOf"]:
-            merged["properties"].update(part.get("properties", {}))
-            merged["required"].extend(part.get("required", []))
-        return merged
-    return schema
+    return merge_all_of(resolve(media["schema"]))
+
+
+def stream_event_schema() -> dict:
+    """Resolved ``text/event-stream`` schema of GET /api/v1/stream (ahd-zml)."""
+    media = (
+        SPEC["paths"]["/api/v1/stream"]["get"]["responses"]["200"]["content"]
+        ["text/event-stream"]
+    )
+    return resolve(media["schema"])
 
 
 def check(path: str, payload: dict) -> None:
@@ -69,6 +83,7 @@ def test_spec_declares_every_endpoint():
     assert set(SPEC["paths"]) == {
         "/api/v1/health", "/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
         "/api/v1/memory/history", "/api/v1/inference/history", "/api/v1/cpu/history",
+        "/api/v1/stream",
     }
 
 
@@ -178,7 +193,13 @@ def test_endpoint_rejects_undeclared_field_at_runtime(tmp_path):
 
 def test_response_models_agree_with_spec():
     """The Pydantic models and the YAML must declare the same field sets."""
-    from halo_dashboard.models import CpuData, InferenceData, MemoryData
+    from halo_dashboard.models import (
+        CpuData,
+        InferenceData,
+        MemoryData,
+        SamplerHealth,
+        StreamSnapshot,
+    )
 
     for model, path in ((MemoryData, "/api/v1/memory"), (InferenceData, "/api/v1/inference"),
                         (CpuData, "/api/v1/cpu")):
@@ -186,3 +207,31 @@ def test_response_models_agree_with_spec():
         if "oneOf" in data_schema:  # data is `oneOf: [<Data>, null]`
             data_schema = next(s for s in data_schema["oneOf"] if s.get("type") == "object")
         assert set(data_schema["properties"]) == set(model.model_fields), path
+
+    # Same drift rule for the pieces ahd-zml added: the SSE wrapper cannot
+    # gain or lose a field on one side only, and neither can sampler health.
+    assert set(stream_event_schema()["properties"]) == set(StreamSnapshot.model_fields)
+    sampler_schema = response_schema("/api/v1/health")["properties"]["sampler"]
+    assert set(sampler_schema["properties"]) == set(SamplerHealth.model_fields)
+
+
+def test_stream_source_shapes_agree_with_rest():
+    """The SSE per-source envelope cannot drift from the REST routes.
+
+    ``StreamSnapshot.sources`` is an ordered array (memory, inference, cpu
+    per SOURCE_NAMES), so each ``oneOf`` member is compared against the
+    matching REST schema *and* the REST response model: a renamed, added
+    or dropped field on any side fails here (ahd-zml.5).
+    """
+    from halo_dashboard.models import CpuResult, InferenceResult, MemoryResult
+
+    members = stream_event_schema()["properties"]["sources"]["items"]["oneOf"]
+    rest_paths = ("/api/v1/memory", "/api/v1/inference", "/api/v1/cpu")
+    for member, path, model in zip(
+        members, rest_paths, (MemoryResult, InferenceResult, CpuResult), strict=True
+    ):
+        sse = merge_all_of(resolve(member))
+        rest = response_schema(path)
+        assert set(sse["properties"]) == set(rest["properties"]), path
+        assert set(sse["required"]) == set(rest["required"]), path
+        assert set(sse["properties"]) == set(model.model_fields), path

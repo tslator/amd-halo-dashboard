@@ -25,7 +25,8 @@ from typing import Any
 from .collectors.base import Collector
 from .log import get_logger
 from .store import HistoryStore
-from .tables import SOURCES
+from .stream import Broadcaster
+from .tables import SOURCE_NAMES, SOURCES
 from .timeutils import epoch_now, iso_to_epoch, utc_now_iso
 
 _PRUNE_EVERY_N_TICKS = 12  # every 12 × 5 s = 60 s
@@ -33,13 +34,28 @@ _PRUNE_EVERY_N_TICKS = 12  # every 12 × 5 s = 60 s
 log = get_logger("sampler")
 
 
+def not_collected_envelope(source: str) -> dict[str, Any]:
+    """Envelope for a source with no completed collection yet."""
+    return {
+        "source": source,
+        "ok": False,
+        "stale": True,
+        "error": "no collection has completed yet",
+        "timestamp": utc_now_iso(),
+        "data": None,
+    }
+
+
 class Sampler:
     def __init__(self, collectors: list[Collector], store: HistoryStore,
-                 interval_s: float = 5.0, retention_days: int = 7) -> None:
+                 interval_s: float = 5.0, retention_days: int = 7,
+                 broadcaster: Broadcaster | None = None) -> None:
         self.collectors = collectors
         self.store = store
         self.interval_s = interval_s
         self.retention_days = retention_days
+        #: SSE fan-out; ``None`` keeps the sampler standalone (tests, tools)
+        self.broadcaster = broadcaster
         #: source name -> latest source result object (decision 5.4 envelope)
         self.latest: dict[str, dict[str, Any]] = {}
         #: source name -> consecutive ticks that came back not-ok
@@ -132,6 +148,38 @@ class Sampler:
                     log.exception("could not persist %s sample; history falls behind", name)
         self.ticks += 1
         self._last_tick = time.monotonic()
+        self._publish()
+
+    def _publish(self) -> None:
+        """Push this tick's snapshot to the SSE broadcaster (ahd-zml).
+
+        Wrapped for the same reason as persist/prune (ahd-2zr.1): a stream
+        fault counts as a tick error and is logged, but must never kill the
+        loop or starve the REST endpoints of their cached envelopes.
+        """
+        if self.broadcaster is None:
+            return
+        try:
+            self.broadcaster.publish(self.snapshot_payload())
+        except Exception:  # noqa: BLE001
+            self.errors += 1
+            log.exception("stream publish failed; this tick was not fanned out")
+
+    def snapshot_payload(self) -> dict[str, Any]:
+        """Build the ``StreamSnapshot`` payload for the current state.
+
+        One envelope per source in registry order, so panels see a
+        consistent set (decision 5.1 as amended by ahd-zml). Serialisation
+        and validation belong to the endpoint, not here.
+        """
+        return {
+            "tick": self.ticks,
+            "time": utc_now_iso(),
+            "sources": [
+                self.latest.get(name) or not_collected_envelope(name)
+                for name in SOURCE_NAMES
+            ],
+        }
 
     def _track(self, name: str, result: dict[str, Any]) -> None:
         """Update failure counters and log degradation/recovery edges only."""

@@ -1,12 +1,16 @@
 /* AMD Halo Dashboard — Phase 3 frontend (vanilla ES2022, no build step).
  *
  * Contract: docs/openapi.yaml. Decisions: docs/decisions.md
- *   5.2 — snapshots polled every 3 s; history every 30 s + on window change.
+ *   5.1/5.2 (amended by ahd-zml) — snapshots are pushed over SSE
+ *        (GET /api/v1/stream, one `snapshot` event per sampler tick); the 3 s
+ *        poll survives as the automatic fallback transport. History stays
+ *        polled: every 30 s + on window change.
  *   5.3 — API returns bytes + ISO-8601 UTC; the UI formats units/times.
  *   5.4 — per-source result objects {source, ok, stale, error, timestamp, data};
  *        stale responses carry the last good value; HTTP stays 200 on
- *        collector failure, so a fetch rejection means the *backend* is
- *        unreachable (OFFLINE), while ok=false means a collector is stale.
+ *        collector failure, so ok=false means a collector is stale. On the
+ *        stream, OFFLINE is driven by the staleness watchdog (no event within
+ *        max(3 x tick, 10 s) means the backend is unreachable).
  *   7.3 — vendored Chart.js, CSP-safe: no inline scripts/handlers.
  */
 'use strict';
@@ -24,7 +28,7 @@ const API_BASE = (() => {
   return base;
 })();
 
-const SNAPSHOT_MS = 3000;   // decision 5.2
+const SNAPSHOT_MS = 3000;   // polling-fallback cadence (decision 5.2 as amended)
 const HISTORY_MS = 30000;   // history refresh cadence
 const FETCH_TIMEOUT_MS = 8000;
 const WINDOWS = ['1h', '6h', '24h', '7d'];
@@ -496,9 +500,24 @@ function renderInferenceData() {
 }
 
 // ── Polling loops (self-scheduling: no overlap if a request hangs) ─────────
+// snapshotLoop is the polling fallback: it runs only while the stream client
+// has dropped to polling (ahd-zml), never alongside a healthy stream.
+let pollingEnabled = false;
+
 async function snapshotLoop() {
+  if (!pollingEnabled) return;
   await Promise.allSettled([loadSnapshot('memory'), loadSnapshot('cpu'), loadSnapshot('inference')]);
-  setTimeout(snapshotLoop, SNAPSHOT_MS);
+  if (pollingEnabled) setTimeout(snapshotLoop, SNAPSHOT_MS);
+}
+
+function startSnapshotPolling() {
+  if (pollingEnabled) return;
+  pollingEnabled = true;
+  snapshotLoop();
+}
+
+function stopSnapshotPolling() {
+  pollingEnabled = false;
 }
 
 async function historyLoop() {
@@ -506,9 +525,135 @@ async function historyLoop() {
   setTimeout(historyLoop, HISTORY_MS);
 }
 
+// ── SSE snapshot stream (ahd-zml, decision 5.1 as amended) ──────────────────
+// Contract: docs/openapi.yaml GET /api/v1/stream — one `snapshot` event per
+// sampler tick (~5 s), data = StreamSnapshot {tick, time, sources}; `sources`
+// is an array of the same SourceStatus envelopes as the REST routes, so the
+// 5.4 panel state machine applies unchanged. Heartbeats are SSE comment lines
+// (`: ping`) which EventSource does not surface, so freshness is judged by
+// snapshot events alone (watchdog below).
+const STREAM_URL = API_BASE + '/stream';
+const SAMPLE_INTERVAL_MS = 5000;                    // sampler tick (decision 4.2)
+const STREAM_STALE_MS = Math.max(3 * SAMPLE_INTERVAL_MS, 10000);
+const STREAM_MAX_ERRORS = 3;   // consecutive errors with no event -> polling fallback
+const STREAM_RETRY_MS = 60000; // while on fallback, retry the stream at this cadence
+const SOURCE_NAMES = ['memory', 'cpu', 'inference'];
+
+const transportEl = $('transport');
+function setTransport(mode) {
+  if (transportEl) transportEl.textContent = `transport: ${mode}`;
+}
+
+class StreamClient {
+  constructor(url) {
+    this.url = url;
+    this.es = null;
+    this.lastEventAt = 0;
+    this.consecutiveErrors = 0;
+    this.onPollingFallback = false;
+    this.retryTimer = null;
+  }
+
+  start() {
+    this.open();
+    setInterval(() => this.checkFreshness(), 1000);
+  }
+
+  open() {
+    clearTimeout(this.retryTimer);
+    this.es = new EventSource(this.url);
+    this.lastEventAt = Date.now(); // grace period until the first tick arrives
+    this.es.addEventListener('snapshot', (ev) => this.onSnapshot(ev));
+    this.es.addEventListener('error', () => this.onError());
+    // On error, EventSource reconnects by itself; we only intervene via the
+    // watchdog (stalled connection) or the error threshold (startFallback).
+  }
+
+  onSnapshot(ev) {
+    let snap = null;
+    try { snap = JSON.parse(ev.data); } catch { return; } // malformed event: ignore
+    this.lastEventAt = Date.now();
+    this.consecutiveErrors = 0;
+
+    // Contract: sources is an array keyed by `source`; accept a plain map too.
+    const map = {};
+    const src = snap && snap.sources;
+    if (Array.isArray(src)) {
+      for (const env of src) {
+        if (env && typeof env === 'object' && env.source) map[env.source] = env;
+      }
+    } else if (src && typeof src === 'object') {
+      Object.assign(map, src);
+    }
+    for (const name of SOURCE_NAMES) applySnapshot(name, map[name] ?? null);
+
+    if (this.onPollingFallback) this.stopFallback();
+    setTransport('stream');
+  }
+
+  onError() {
+    this.consecutiveErrors += 1;
+    if (this.consecutiveErrors >= STREAM_MAX_ERRORS) this.startFallback();
+  }
+
+  // Watchdog: replaces the old "fetch rejected means OFFLINE" rule. A stream
+  // can die silently (half-open TCP, frozen proxy), so no event within
+  // STREAM_STALE_MS drives the OFFLINE path and forces a reconnect; repeated
+  // stalls count like errors so a stuck stream eventually falls back.
+  checkFreshness() {
+    if (this.onPollingFallback || !this.es) return;
+    if (Date.now() - this.lastEventAt <= STREAM_STALE_MS) return;
+    for (const name of SOURCE_NAMES) applySnapshot(name, null);
+    this.consecutiveErrors += 1;
+    if (this.consecutiveErrors >= STREAM_MAX_ERRORS) this.startFallback();
+    else this.forceReconnect();
+  }
+
+  forceReconnect() {
+    if (this.es) this.es.close();
+    this.open();
+  }
+
+  startFallback() {
+    if (this.es) { this.es.close(); this.es = null; }
+    this.consecutiveErrors = 0;
+    if (!this.onPollingFallback) {
+      this.onPollingFallback = true;
+      setTransport('polling');
+      startSnapshotPolling();
+    }
+    // Keep polling until the stream actually delivers an event again, so
+    // there is never a gap between transports.
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.open(), STREAM_RETRY_MS);
+  }
+
+  stopFallback() {
+    this.onPollingFallback = false;
+    clearTimeout(this.retryTimer);
+    stopSnapshotPolling();
+  }
+}
+
+const stream = new StreamClient(STREAM_URL);
+
+// A frozen/backgrounded tab silently drops streams and EventSource retry is
+// opaque, so on re-show, if our last event is stale, refresh everything now
+// and reconnect rather than waiting for the watchdog.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (Date.now() - stream.lastEventAt <= STREAM_STALE_MS) return;
+  for (const name of SOURCE_NAMES) {
+    loadSnapshot(name);
+    loadHistory(name);
+  }
+  if (!stream.onPollingFallback) stream.forceReconnect();
+});
+
 // ── Boot ─────────────────────────────────────────────────────────────────────
 $('api-base').textContent = API_BASE;
+setTransport('stream');
 initWindowSelector();
 initCharts();
-snapshotLoop();
+stream.start();
 historyLoop();

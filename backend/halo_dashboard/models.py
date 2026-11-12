@@ -175,6 +175,8 @@ class SamplerHealth(BaseModel):
     last_tick_age_s: float | None
     ticks: int
     errors: int
+    #: open SSE streams on the broadcaster; makes stuck fan-out observable
+    subscribers: int
 
 
 class SourceHealth(BaseModel):
@@ -191,3 +193,22 @@ class HealthResponse(BaseModel):
     time: str
     sampler: SamplerHealth
     sources: list[SourceHealth]
+
+
+# -- stream -----------------------------------------------------------------
+
+
+class StreamSnapshot(BaseModel):
+    """``data:`` payload of each SSE ``snapshot`` event (bead ahd-zml).
+
+    A streaming response cannot declare a ``response_model``, so events are
+    serialised *through* this model instead: a payload that fails
+    validation is logged and dropped, never emitted malformed on the wire
+    (the ahd-2zr.3 guarantee, carried over to the stream).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tick: int
+    time: str
+    sources: list[MemoryResult | InferenceResult | CpuResult]

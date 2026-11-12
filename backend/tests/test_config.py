@@ -16,6 +16,8 @@ def test_defaults():
     assert s.bind_port == 8777
     assert s.retention_days == 7
     assert s.log_level == "INFO"
+    assert s.stream_heartbeat_s == 5.0
+    assert s.max_streams == 8
 
 
 def test_env_overrides():
@@ -27,6 +29,8 @@ def test_env_overrides():
         "HALO_BIND_PORT": "9000",
         "HALO_RETENTION_DAYS": "3",
         "HALO_LOG_LEVEL": "DEBUG",
+        "HALO_STREAM_HEARTBEAT_S": "12.5",
+        "HALO_MAX_STREAMS": "3",
     })
     assert s.halogen_base_url == "http://elsewhere:9"
     assert s.db_path == "/tmp/x.db"
@@ -35,6 +39,8 @@ def test_env_overrides():
     assert s.bind_port == 9000
     assert s.retention_days == 3
     assert s.log_level == "DEBUG"
+    assert s.stream_heartbeat_s == 12.5
+    assert s.max_streams == 3
 
 
 def test_empty_env_value_falls_back_to_default():
@@ -48,6 +54,8 @@ def test_empty_env_value_falls_back_to_default():
         ("HALO_SAMPLE_INTERVAL_S", "five"),
         ("HALO_BIND_PORT", "87aa"),
         ("HALO_RETENTION_DAYS", "7.5"),
+        ("HALO_STREAM_HEARTBEAT_S", "fast"),
+        ("HALO_MAX_STREAMS", "lots"),
     ],
 )
 def test_malformed_value_names_the_variable(key, bad):
@@ -61,6 +69,13 @@ def test_non_positive_interval_rejected():
     for bad in ("0", "-1"):
         with pytest.raises(ValueError, match="positive"):
             Settings.from_env(env={"HALO_SAMPLE_INTERVAL_S": bad})
+
+
+def test_non_positive_stream_knobs_rejected():
+    for key in ("HALO_STREAM_HEARTBEAT_S", "HALO_MAX_STREAMS"):
+        for bad in ("0", "-1"):
+            with pytest.raises(ValueError, match="positive"):
+                Settings.from_env(env={key: bad})
 
 
 def test_bad_log_level_rejected():

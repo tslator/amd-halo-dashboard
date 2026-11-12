@@ -37,8 +37,8 @@ runtime: it never starts, stops, or reloads models.
 | 4.1 | History | Required in v1, 7-day retention |
 | 4.2 | Sampling | 5 s interval; small loss on restart acceptable; downsample older points |
 | 4.3 | Storage | SQLite (single file, retention pruning) |
-| 5.1 | Transport | HTTP polling; SSE only if sub-second refresh is ever needed |
-| 5.2 | Poll cadence | 3 s; 1–2 concurrent clients |
+| 5.1 | Transport | **Amended (ahd-zml, 2026-11-12)**: SSE for snapshot push; polling retained as automatic fallback and for history |
+| 5.2 | Poll cadence | **Amended (ahd-zml, 2026-11-12)**: server-push per sampler tick; history 30 s + on window change |
 | 5.3 | API conventions | `/api/v1/...`; ISO-8601 UTC timestamps; memory in bytes (UI formats units) |
 | 5.4 | Error contract | Per-source result objects (`{"source": ..., "ok": ...}`); last good value served with `"stale": true` on collector failure; full schema in Phase 1 OpenAPI spec |
 | 6.1 | Exposure | LAN-only; home network is the trust boundary |
@@ -55,6 +55,22 @@ runtime: it never starts, stops, or reloads models.
 | 8.2 | CI | Local pre-commit + pytest only; no hosted CI |
 | 8.3 | Performance | Relaxed: API p95 < 100 ms, dashboard usable < 2 s, collector overhead unmeasured |
 | 8.4 | Tracking | All phases decompose into beads (`bd`) before work starts |
+
+**Reversal note (2026-11-12, ahd-zml)** — 5.1 and 5.2 supersede the
+originals, kept here for the record:
+
+- 5.1 (2026-11-11): "HTTP polling; SSE only if sub-second refresh is ever
+  needed"
+- 5.2 (2026-11-11): "3 s; 1–2 concurrent clients"
+
+Reversed for fresher on-screen data plus a push-shaped architecture at
+1–2 LAN clients: one combined SSE event per sampler tick carries all
+source envelopes verbatim, so panels stay mutually consistent and the
+5.4 error contract carries over unchanged. History stays polled (30 s +
+on window change): a 7 d window is ~1 MB/source per tick, so pushing it
+is strictly worse than polling it. The polling endpoints remain
+permanently — they are the frontend fallback and what tests and
+monitoring use.
 
 ## Deferred items
 

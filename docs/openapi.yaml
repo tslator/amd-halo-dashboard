@@ -16,6 +16,12 @@ info:
       500.
     - 4.2 — history is sampled every 5 s, retained 7 days; points older
       than ~1 h are downsampled (per-minute means) server-side.
+    - 5.1/5.2 (amended by ahd-zml, 2026-11-12) — snapshots are pushed
+      over `GET /api/v1/stream` (SSE), one combined event per sampler
+      tick; history stays polled (30 s + on window change). The REST
+      snapshot routes (`/memory`, `/inference`, `/cpu`) remain
+      supported permanently as the automatic fallback path and the
+      interface used by tests and monitoring.
     - The backend binds `127.0.0.1:8777`; nginx (`:8082`) proxies `/api/`
       to it and serves the static UI. Plain HTTP, LAN-only, no auth
       (decisions 6.1–6.3).
@@ -151,6 +157,50 @@ paths:
                 $ref: "#/components/schemas/CpuHistoryResult"
         "422":
           description: Invalid `window` value.
+
+  /api/v1/stream:
+    get:
+      operationId: streamSnapshots
+      summary: SSE snapshot stream (server-push, one event per sampler tick)
+      description: |
+        Server-sent events (decision 5.1 as amended by ahd-zml,
+        2026-11-12). One `snapshot` event per sampler tick (~5 s,
+        decision 4.2) carries all three source envelopes verbatim, so
+        panels stay mutually consistent and the 5.4 error contract
+        carries over unchanged.
+
+        Wire format (`text/event-stream`):
+
+        - event name: `snapshot`
+        - `data:` — the JSON `StreamSnapshot` object (`{tick, time,
+          sources}`); `sources` holds the same `SourceStatus` envelopes
+          as the REST snapshot routes.
+        - `id:` — the sampler tick number. `Last-Event-ID` is reserved
+          for future replay support but is **not honoured in v1**: a
+          reconnecting client simply receives the next live tick.
+        - Between ticks the server emits heartbeat comment lines
+          (`: ping <iso>`) to keep proxies from idling the connection.
+
+        The REST snapshot routes remain supported as the automatic
+        fallback path — the frontend falls back to polling when this
+        stream fails. History is never streamed (decision 5.2 as
+        amended).
+      responses:
+        "200":
+          description: SSE stream of `snapshot` events (one per sampler tick).
+          content:
+            text/event-stream:
+              schema:
+                $ref: "#/components/schemas/StreamSnapshot"
+        "503":
+          description: >
+            Subscriber cap reached (`HALO_MAX_STREAMS`, default 8);
+            reconnect later.
+          headers:
+            Retry-After:
+              description: Seconds to wait before reconnecting.
+              schema:
+                type: integer
 
 components:
   schemas:
@@ -526,6 +576,35 @@ components:
               items:
                 $ref: "#/components/schemas/CpuHistoryPoint"
 
+    StreamSnapshot:
+      type: object
+      description: >
+        `data:` payload of each SSE `snapshot` event (GET /api/v1/stream,
+        ahd-zml). Carries the same per-source envelopes as the REST
+        snapshot routes (decision 5.4), so a failing source arrives as
+        `ok: false, stale: true` with the last good value, exactly as
+        over REST.
+      additionalProperties: false
+      required: [tick, time, sources]
+      properties:
+        tick:
+          type: integer
+          description: >
+            Sampler tick this snapshot was built on; also the SSE `id:`
+            of the event.
+        time:
+          type: string
+          format: date-time
+          description: Server time the event was emitted (ISO-8601 UTC).
+        sources:
+          type: array
+          description: One envelope per collector source (same set as /health).
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/MemoryResult"
+              - $ref: "#/components/schemas/InferenceResult"
+              - $ref: "#/components/schemas/CpuResult"
+
     HealthResponse:
       type: object
       additionalProperties: false
@@ -545,7 +624,7 @@ components:
         sampler:
           type: object
           additionalProperties: false
-          required: [last_tick_age_s, ticks, errors]
+          required: [last_tick_age_s, ticks, errors, subscribers]
           description: Sampler liveness, so `ok` means fresh rather than once-worked.
           properties:
             last_tick_age_s:
@@ -557,6 +636,12 @@ components:
             errors:
               type: integer
               description: Ticks lost to an unexpected error (persist/prune/crash).
+            subscribers:
+              type: integer
+              description: >
+                Open SSE streams currently attached to the broadcaster
+                (GET /api/v1/stream); makes stuck fan-out observable
+                (ahd-zml).
         sources:
           type: array
           items:

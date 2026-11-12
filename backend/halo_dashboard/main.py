@@ -20,11 +20,14 @@ deployment is LAN-only and unauthenticated anyway (6.1–6.3).
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from .collectors.base import Collector, utc_now_iso
 from .collectors.cpu import CpuCollector
@@ -42,24 +45,31 @@ from .models import (
     MemoryResult,
     SamplerHealth,
     SourceHealth,
+    StreamSnapshot,
 )
-from .sampler import Sampler
+from .sampler import Sampler, not_collected_envelope
 from .specs import Window, freshness_for_interval
 from .store import HistoryStore
+from .stream import Broadcaster
 from .tables import SOURCE_NAMES
 
 log = get_logger("api")
 
 
-def _not_collected_yet(source: str) -> dict[str, Any]:
-    return {
-        "source": source,
-        "ok": False,
-        "stale": True,
-        "error": "no collection has completed yet",
-        "timestamp": utc_now_iso(),
-        "data": None,
-    }
+def _format_snapshot(payload: dict[str, Any]) -> str | None:
+    """Serialise one snapshot as an SSE ``snapshot`` event.
+
+    A stream cannot declare a ``response_model``, so events go through
+    :class:`StreamSnapshot` instead: a payload that fails validation is a
+    logged backend bug, dropped rather than emitted malformed (ahd-2zr.3's
+    rule, carried over to the stream).
+    """
+    try:
+        snapshot = StreamSnapshot.model_validate(payload)
+    except Exception:  # noqa: BLE001 - a malformed event is worse than a skipped tick
+        log.exception("stream: dropping invalid snapshot payload")
+        return None
+    return f"id: {snapshot.tick}\nevent: snapshot\ndata: {snapshot.model_dump_json()}\n\n"
 
 
 def _envelope(state: dict[str, Any]) -> dict[str, Any]:
@@ -94,9 +104,11 @@ def create_app(
             InferenceCollector(settings.halogen_base_url),
             CpuCollector(),
         ]
+        app.state.broadcaster = Broadcaster()
         sampler = Sampler(app.state.collectors, app.state.store,
                           interval_s=settings.sample_interval_s,
-                          retention_days=settings.retention_days)
+                          retention_days=settings.retention_days,
+                          broadcaster=app.state.broadcaster)
         app.state.sampler = sampler
         log.info(
             "starting: sources=%s interval=%.1fs db=%s",
@@ -133,7 +145,7 @@ def create_app(
 
     def latest(source: str) -> dict[str, Any]:
         sampler: Sampler = app.state.sampler
-        return sampler.latest.get(source) or _not_collected_yet(source)
+        return sampler.latest.get(source) or not_collected_envelope(source)
 
     @app.get("/api/v1/health", response_model=HealthResponse)
     def get_health() -> HealthResponse:
@@ -164,7 +176,8 @@ def create_app(
             status="ok" if healthy else "degraded",
             time=utc_now_iso(),
             sampler=SamplerHealth(
-                last_tick_age_s=tick_age_s, ticks=sampler.ticks, errors=sampler.errors
+                last_tick_age_s=tick_age_s, ticks=sampler.ticks, errors=sampler.errors,
+                subscribers=app.state.broadcaster.count,
             ),
             sources=sources,
         )
@@ -180,6 +193,56 @@ def create_app(
     @app.get("/api/v1/cpu", response_model=CpuResult)
     def get_cpu() -> dict[str, Any]:
         return latest("cpu")
+
+    @app.get("/api/v1/stream")
+    async def get_stream() -> Response:
+        """SSE snapshot stream (decision 5.1 as amended by ahd-zml).
+
+        One ``snapshot`` event per sampler tick carrying all three source
+        envelopes; heartbeat comment lines between ticks keep proxies from
+        idling the connection. The REST snapshot routes stay permanently as
+        the polling fallback.
+        """
+        broadcaster: Broadcaster = app.state.broadcaster
+        sampler: Sampler = app.state.sampler
+        # No await between the cap check and subscribe(): within the event
+        # loop the two are atomic, so the cap cannot be raced by a burst of
+        # reconnects.
+        if broadcaster.count >= settings.max_streams:
+            return Response(
+                status_code=503,
+                headers={"Retry-After": str(max(1, int(settings.sample_interval_s)))},
+            )
+        queue = broadcaster.subscribe()
+        return StreamingResponse(
+            _stream_events(sampler, broadcaster, queue),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    async def _stream_events(
+        sampler: Sampler, broadcaster: Broadcaster, queue: asyncio.Queue
+    ) -> AsyncIterator[str]:
+        """Body of one SSE stream: initial snapshot, then ticks, then pings."""
+        try:
+            # Emit the current snapshot immediately: fixes first-paint and
+            # makes the endpoint testable without waiting for a tick.
+            event = _format_snapshot(sampler.snapshot_payload())
+            if event is not None:
+                yield event
+            while True:
+                try:
+                    payload = await asyncio.wait_for(queue.get(), settings.stream_heartbeat_s)
+                except TimeoutError:
+                    yield f": ping {utc_now_iso()}\n\n"
+                    continue
+                event = _format_snapshot(payload)
+                if event is not None:
+                    yield event
+        finally:
+            # Runs on client disconnect (cancellation) as well as on clean
+            # exit, so a dropped connection never leaks a queue.
+            broadcaster.unsubscribe(queue)
 
     def history_result(source: str, window: str) -> dict[str, Any]:
         """Shared body of both history routes: envelope + window + points.

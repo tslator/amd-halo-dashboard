@@ -45,6 +45,8 @@ prometheus lib). Dependencies are declared in
 | `HALO_BIND_HOST` / `HALO_BIND_PORT` | `127.0.0.1` / `8777` | bind address (nginx upstream) |
 | `HALO_RETENTION_DAYS` | `7` | history retention (decision 4.1) |
 | `HALO_LOG_LEVEL` | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR`; collector degradations log at WARNING, recoveries at INFO |
+| `HALO_STREAM_HEARTBEAT_S` | `5.0` | seconds between SSE heartbeat comment lines (`: ping <iso>`) on `/api/v1/stream` between sampler ticks; keeps proxies from idling the connection (ahd-zml) |
+| `HALO_MAX_STREAMS` | `8` | concurrent SSE subscribers allowed on `/api/v1/stream`; over the cap, new streams get HTTP 503 + `Retry-After` (ahd-zml) |
 
 A malformed value fails at startup and names the variable
 (`HALO_BIND_PORT='87aa' is not an integer port`) instead of raising a bare
@@ -108,6 +110,9 @@ curl -s 'localhost:8777/api/v1/inference/history?window=1h' | python3 -m json.to
 curl -s localhost:8082/api/v1/health
 # from any LAN client (nothing needs to run on the client):
 curl -s http://amd-halo.local:8082/api/v1/health
+# SSE snapshot stream through nginx (-N disables curl's buffering; Ctrl-C
+# after a few events — the connection is long-lived by design):
+curl -N http://amd-halo.local:8082/api/v1/stream
 ```
 
 Expectations:
@@ -125,6 +130,12 @@ Expectations:
   instead of a bare em-dash.
 - History endpoints fill with points after ~10 s of runtime;
   `window=bad` returns HTTP 422.
+- `/api/v1/stream` (through nginx) → `Content-Type: text/event-stream`,
+  one `event: snapshot` + `data:` JSON per ~5 s sampler tick, `: ping`
+  heartbeats between ticks, arriving one-by-one (not batched — batched
+  events mean nginx is buffering; check the SSE `location` block in
+  `deploy/nginx/halo-dashboard.conf`). With more than `HALO_MAX_STREAMS`
+  subscribers attached, new connections get 503 + `Retry-After`.
 - Degraded mode: stop Halogen → `/api/v1/inference` keeps serving the
   last good value with `"ok": false, "stale": true, "error": "..."` and
   HTTP **200** (decision 5.4).

@@ -29,18 +29,28 @@ python3 -m http.server 8021 -d frontend
 ```
 
 Open <http://localhost:8021/?api=http://127.0.0.1:8777> — the `?api=`
-override points the polling client at the backend cross-origin (CORS is
-permissive by design; LAN-only trust boundary, decisions 6.1–6.3). In
-production nginx serves both same-origin at `:8082` and no override is
-needed (`deploy/nginx/halo-dashboard.conf`).
+override points the frontend's snapshot client (EventSource on
+`/api/v1/stream`, with the polling endpoints as fallback) at the backend
+cross-origin (CORS is permissive by design; LAN-only trust boundary,
+decisions 6.1–6.3). In production nginx serves both same-origin at
+`:8082` and no override is needed (`deploy/nginx/halo-dashboard.conf`).
 
 > **Gotcha:** opening `http://localhost:8021/` *without* the `?api=`
-> override makes the frontend poll same-origin `/api/v1/...`, which a bare
-> static server cannot serve — expect a `404` in the `http.server` log
-> every 3 s per endpoint. That is a missing override, not a backend
-> failure. The page footer echoes the active API base (`#api-base`);
-> here it must read `http://127.0.0.1:8777/api/v1`. The override is read
-> once at page load, so it must stay in the URL (bookmarks included).
+> override makes the frontend hit same-origin `/api/v1/...` — the
+> EventSource connects to `/api/v1/stream` and the polling fallback
+> keeps trying the snapshot endpoints — which a bare static server
+> cannot serve: expect a `404` in the `http.server` log for the stream
+> (EventSource retries with its reconnect backoff) and for each polled
+> endpoint. That is a missing override, not a backend failure. The page
+> footer echoes the active API base (`#api-base`); here it must read
+> `http://127.0.0.1:8777/api/v1`. The override is read once at page
+> load, so it must stay in the URL (bookmarks included).
+>
+> The `?api=` cross-origin override works for EventSource too: the
+> backend's CORS policy already allows `GET` from any origin, and
+> `EventSource` sends no custom headers, so it is a CORS-simple request.
+> To watch the raw stream from the dev machine:
+> `curl -N http://127.0.0.1:8777/api/v1/stream`.
 
 ## 3. Verify the API (curl)
 
@@ -93,3 +103,25 @@ stopping the Halogen container (`systemctl --user stop …`).
 ```bash
 cd backend && uv run pytest -q   # 26 passed
 ```
+
+## SSE stream smoke checklist (ahd-zml)
+
+Manual checks for the snapshot stream — decision 8.1 keeps browser e2e
+out of v1, so these run by hand against the deployed stack
+(`http://amd-halo.local:8082/`, backend unit `halo-dashboard-backend`):
+
+- [ ] Kill the backend mid-stream (`sudo systemctl stop
+      halo-dashboard-backend`): the UI shows OFFLINE within the watchdog
+      window, then recovers on restart.
+- [ ] `sudo systemctl restart halo-dashboard-backend` mid-stream: the
+      client reconnects and panels resume at the sampler cadence.
+- [ ] `sudo nginx -s reload` mid-stream: the client reconnects and there
+      is no buffered-event lag (events keep arriving one per tick).
+- [ ] Freeze and resume a tab (suspend the browser process, then let it
+      run again): on resume the panel refreshes instead of showing a
+      frozen reading.
+- [ ] Two concurrent tabs both stream — check
+      `curl -s localhost:8777/api/v1/health | jq .sampler.subscribers`
+      reads 2 while both are open.
+- [ ] `curl -N http://amd-halo.local:8082/api/v1/stream` through nginx
+      shows `snapshot` events at the sampler cadence (~5 s), not batched.
