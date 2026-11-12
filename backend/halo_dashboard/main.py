@@ -9,6 +9,10 @@ Error contract (decision 5.4): collector failures are expressed *inside*
 the response body (ok=false / stale=true / error, last good data) and
 HTTP status stays 200. Only a backend-internal fault yields 500.
 
+Every route declares a ``response_model`` from :mod:`.models`, so the
+declared contract is enforced at request time instead of only in
+documentation (ahd-2zr.3).
+
 CORS is permissive (allow_origins=["*"]) so the static frontend can be
 served from a different port during local demo; acceptable because the
 deployment is LAN-only and unauthenticated anyway (6.1–6.3).
@@ -17,7 +21,7 @@ deployment is LAN-only and unauthenticated anyway (6.1–6.3).
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,11 +30,22 @@ from .collectors.base import Collector, utc_now_iso
 from .collectors.inference import InferenceCollector
 from .collectors.memory import MemoryCollector
 from .config import Settings
+from .log import configure_logging, get_logger
+from .models import (
+    HealthResponse,
+    InferenceHistoryResult,
+    InferenceResult,
+    MemoryHistoryResult,
+    MemoryResult,
+    SamplerHealth,
+    SourceHealth,
+)
 from .sampler import Sampler
+from .specs import Window, freshness_for_interval
 from .store import HistoryStore
+from .tables import SOURCE_NAMES
 
-Window = Literal["1h", "6h", "24h", "7d"]
-SOURCE_NAMES = ("memory", "inference")
+log = get_logger("api")
 
 
 def _not_collected_yet(source: str) -> dict[str, Any]:
@@ -47,11 +62,11 @@ def _not_collected_yet(source: str) -> dict[str, Any]:
 def _envelope(state: dict[str, Any]) -> dict[str, Any]:
     """SourceStatus fields only (for history results)."""
     return {
-        "source": state["source"],
-        "ok": state["ok"],
-        "stale": state["stale"],
+        "source": state.get("source"),
+        "ok": bool(state.get("ok")),
+        "stale": bool(state.get("stale")),
         "error": state.get("error"),
-        "timestamp": state["timestamp"],
+        "timestamp": state.get("timestamp") or utc_now_iso(),
     }
 
 
@@ -62,11 +77,14 @@ def create_app(
 ) -> FastAPI:
     """App factory. Tests inject a temp store and fake collectors."""
     settings = settings or Settings.from_env()
+    configure_logging(settings.log_level)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.settings = settings
-        app.state.store = store or HistoryStore(settings.db_path)
+        app.state.store = store or HistoryStore(
+            settings.resolved_db_path, sample_interval_s=settings.sample_interval_s
+        )
         owned = collectors is None
         app.state.collectors = list(collectors) if collectors is not None else [
             MemoryCollector(),
@@ -76,6 +94,12 @@ def create_app(
                           interval_s=settings.sample_interval_s,
                           retention_days=settings.retention_days)
         app.state.sampler = sampler
+        log.info(
+            "starting: sources=%s interval=%.1fs db=%s",
+            ",".join(c.name for c in app.state.collectors),
+            settings.sample_interval_s,
+            app.state.store.path,
+        )
         await sampler.collect_once()  # first data available before serving
         sampler.start()
         try:
@@ -87,6 +111,7 @@ def create_app(
                     close = getattr(c, "aclose", None)
                     if close is not None:
                         await close()
+            log.info("stopped after %d ticks (%d tick errors)", sampler.ticks, sampler.errors)
 
     app = FastAPI(
         title="AMD Halo Dashboard API",
@@ -106,41 +131,91 @@ def create_app(
         sampler: Sampler = app.state.sampler
         return sampler.latest.get(source) or _not_collected_yet(source)
 
-    @app.get("/api/v1/health")
-    def get_health() -> dict[str, Any]:
+    @app.get("/api/v1/health", response_model=HealthResponse)
+    def get_health() -> HealthResponse:
+        """Liveness of the *sampler*, not just of the last cached envelope.
+
+        ``ok`` requires every source to be ok, the sampler task to have
+        completed a tick within ``3 × HALO_SAMPLE_INTERVAL_S``, and at
+        least one source to exist — a dead task or a mis-wired app with no
+        collectors reports ``degraded`` instead of ``ok`` (ahd-2zr.1, .16).
+        """
+        sampler: Sampler = app.state.sampler
+        freshness = freshness_for_interval(settings.sample_interval_s)
         sources = [
-            {k: latest(name)[k] for k in ("source", "ok", "stale", "error")}
+            SourceHealth(
+                source=name,
+                ok=bool(latest(name).get("ok")),
+                stale=bool(latest(name).get("stale")),
+                error=latest(name).get("error"),
+                age_s=freshness.age_seconds(latest(name)),
+                consecutive_failures=sampler.consecutive_failures.get(name, 0),
+            )
             for name in SOURCE_NAMES
         ]
-        status = "ok" if all(s["ok"] for s in sources) else "degraded"
-        return {"status": status, "time": utc_now_iso(), "sources": sources}
+        tick_age_s = sampler.age_seconds()
+        sampler_fresh = tick_age_s is not None and tick_age_s <= freshness.max_age_s
+        healthy = bool(sources) and all(s.ok for s in sources) and sampler_fresh
+        return HealthResponse(
+            status="ok" if healthy else "degraded",
+            time=utc_now_iso(),
+            sampler=SamplerHealth(
+                last_tick_age_s=tick_age_s, ticks=sampler.ticks, errors=sampler.errors
+            ),
+            sources=sources,
+        )
 
-    @app.get("/api/v1/memory")
+    @app.get("/api/v1/memory", response_model=MemoryResult)
     def get_memory() -> dict[str, Any]:
         return latest("memory")
 
-    @app.get("/api/v1/inference")
+    @app.get("/api/v1/inference", response_model=InferenceResult)
     def get_inference() -> dict[str, Any]:
         return latest("inference")
 
-    @app.get("/api/v1/memory/history")
-    def get_memory_history(window: Window = "1h") -> dict[str, Any]:
-        points = app.state.store.memory_history(window)
-        return {**_envelope(latest("memory")), "window": window, "points": points}
+    def history_result(source: str, window: str) -> dict[str, Any]:
+        """Shared body of both history routes: envelope + window + points.
 
-    @app.get("/api/v1/inference/history")
+        The store and the registry do the per-source work, so a new source
+        needs a route here and nothing else (ahd-2zr.6).
+        """
+        return {
+            **_envelope(latest(source)),
+            "window": window,
+            "points": app.state.store.history(source, window),
+        }
+
+    @app.get("/api/v1/memory/history", response_model=MemoryHistoryResult)
+    def get_memory_history(window: Window = "1h") -> dict[str, Any]:
+        return history_result("memory", window)
+
+    @app.get("/api/v1/inference/history", response_model=InferenceHistoryResult)
     def get_inference_history(window: Window = "1h") -> dict[str, Any]:
-        points = app.state.store.inference_history(window)
-        return {**_envelope(latest("inference")), "window": window, "points": points}
+        return history_result("inference", window)
 
     return app
 
 
+#: ASGI entrypoint for ``uvicorn halo_dashboard.main:app`` (the systemd
+#: unit's fallback form). Constructing the app at import is intentional:
+#: it keeps the string reference working; ``main()`` below is the form
+#: that honours HALO_BIND_*.
 app = create_app()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Console entrypoint: bind from settings so HALO_BIND_* takes effect.
+
+    The unit used to run ``uvicorn halo_dashboard.main:app --host ... --port
+    ...``, where the CLI flags silently overrode HALO_BIND_HOST/PORT and
+    made them dead config (ahd-2zr.7).
+    """
     import uvicorn
 
-    s = Settings.from_env()
-    uvicorn.run("halo_dashboard.main:app", host=s.bind_host, port=s.bind_port)
+    settings = Settings.from_env()
+    configure_logging(settings.log_level)
+    uvicorn.run(create_app(settings), host=settings.bind_host, port=settings.bind_port)
+
+
+if __name__ == "__main__":
+    main()

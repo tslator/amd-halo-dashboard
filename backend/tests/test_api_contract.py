@@ -7,10 +7,10 @@ states: fresh success, degraded (last good + stale), and never-succeeded.
 import time
 
 from fastapi.testclient import TestClient
-
 from halo_dashboard.config import Settings
 from halo_dashboard.main import create_app
 from halo_dashboard.store import HistoryStore
+from halo_dashboard.timeutils import utc_now_iso
 
 MEM_DATA = {
     "total_bytes": 134314057728,
@@ -50,13 +50,15 @@ class FakeCollector:
         self.data = data
 
     async def collect(self) -> dict:
-        ts = "2026-11-11T12:00:00Z"
+        ts = utc_now_iso()
         if self.mode == "ok":
             return {"source": self.name, "ok": True, "stale": False,
                     "error": None, "timestamp": ts, "data": self.data}
         if self.mode == "stale":
+            # Last good reading was 10 min ago: realistic for a degraded
+            # source, and the sampler persists rows at this timestamp.
             return {"source": self.name, "ok": False, "stale": True,
-                    "error": "boom", "timestamp": ts, "data": self.data}
+                    "error": "boom", "timestamp": utc_now_iso(-600), "data": self.data}
         return {"source": self.name, "ok": False, "stale": True,
                 "error": "no collection has completed yet",
                 "timestamp": ts, "data": None}
@@ -91,13 +93,20 @@ def test_health_ok(tmp_path):
         resp = client.get("/api/v1/health")
         assert resp.status_code == 200
         body = resp.json()
-        assert set(body) == {"status", "time", "sources"}
+        assert set(body) == {"status", "time", "sampler", "sources"}
         assert body["status"] == "ok"
         assert body["time"].endswith("Z")
+        # Sampler liveness (ahd-2zr.1): ok means a tick actually completed.
+        assert body["sampler"]["ticks"] >= 1
+        assert body["sampler"]["errors"] == 0
+        assert body["sampler"]["last_tick_age_s"] is not None
         assert [s["source"] for s in body["sources"]] == ["memory", "inference"]
         for s in body["sources"]:
-            assert set(s) == {"source", "ok", "stale", "error"}
+            assert set(s) == {"source", "ok", "stale", "error", "age_s", "consecutive_failures"}
             assert s["ok"] is True and s["stale"] is False
+            assert s["error"] is None
+            assert s["consecutive_failures"] == 0
+            assert s["age_s"] is not None and s["age_s"] >= 0
 
 
 def test_health_degraded_when_one_source_bad(tmp_path):
@@ -106,6 +115,16 @@ def test_health_degraded_when_one_source_bad(tmp_path):
         assert body["status"] == "degraded"
         mem = next(s for s in body["sources"] if s["source"] == "memory")
         assert mem["ok"] is False and mem["stale"] is True and mem["error"] == "boom"
+        assert mem["consecutive_failures"] == 1
+
+
+def test_health_degraded_when_sampler_stops_ticking(tmp_path):
+    """A dead sampler task must not keep reporting ok from cached envelopes."""
+    with make_client(tmp_path) as client:
+        client.app.state.sampler._last_tick = time.monotonic() - 10 * 3600
+        body = client.get("/api/v1/health").json()
+        assert body["status"] == "degraded"
+        assert body["sampler"]["last_tick_age_s"] > 3 * 3600
 
 
 # -- /api/v1/memory and /api/v1/inference -------------------------------------
@@ -183,15 +202,24 @@ def seed_store(tmp_path) -> HistoryStore:
     # (all older than 1 h -> downsampled to 8 one-minute buckets)
     base = (now // 60) * 60 - 2 * 3600
     for i in range(90):
-        store.insert_memory(base + i * 5, 40_000_000_000 + i, 134_314_057_728,
-                            88_000_000_000, gtt_used_bytes=30_000_000_000 + i,
-                            model_gpu_bytes=29_000_000_000,
-                            dram_read_mb_per_s=59000 + i, dram_write_mb_per_s=6600)
-        store.insert_inference(base + i * 5, 100.0 + i, 50.0, 0.5, 1)
+        store.insert("memory", base + i * 5, {
+            "used_bytes": 40_000_000_000 + i, "total_bytes": 134_314_057_728,
+            "model_allocated_bytes": 88_000_000_000,
+            "gtt_used_bytes": 30_000_000_000 + i, "model_gpu_bytes": 29_000_000_000,
+            "dram_read_mb_per_s": 59000 + i, "dram_write_mb_per_s": 6600,
+        })
+        store.insert("inference", base + i * 5, {
+            "prompt_tokens_per_s": 100.0 + i, "generated_tokens_per_s": 50.0,
+            "kv_cache_usage_ratio": 0.5, "in_flight": 1,
+        })
     # a few fresh samples inside the last hour
     for i in range(5):
-        store.insert_memory(now - i * 5, 41_000_000_000, 134_314_057_728, None)
-        store.insert_inference(now - i * 5, 200.0, 60.0, 0.6, 0)
+        store.insert("memory", now - i * 5, {"used_bytes": 41_000_000_000,
+                                             "total_bytes": 134_314_057_728})
+        store.insert("inference", now - i * 5, {"prompt_tokens_per_s": 200.0,
+                                                "generated_tokens_per_s": 60.0,
+                                                "kv_cache_usage_ratio": 0.6,
+                                                "in_flight": 0})
     return store
 
 
@@ -246,3 +274,39 @@ def test_history_bad_window_is_422(tmp_path):
     with make_client(tmp_path) as client:
         for path in ("/api/v1/memory/history", "/api/v1/inference/history"):
             assert client.get(path, params={"window": "bad"}).status_code == 422
+
+
+# -- health robustness (ahd-2zr.16) ------------------------------------------
+
+
+def test_health_survives_a_malformed_envelope(tmp_path):
+    """The monitoring endpoint must not 500 because of a bad envelope.
+
+    A half-written envelope (missing ok/stale/timestamp) degrades the
+    response instead of raising KeyError through the response model.
+    """
+    with make_client(tmp_path) as client:
+        client.app.state.sampler.latest["memory"] = {"source": "memory"}
+        body = client.get("/api/v1/health").json()
+        assert body["status"] == "degraded"
+        mem = next(s for s in body["sources"] if s["source"] == "memory")
+        assert mem["ok"] is False and mem["age_s"] is None
+        assert mem["consecutive_failures"] == 0
+
+
+def test_health_degraded_with_no_collectors(tmp_path):
+    """`all([])` is vacuously true: a mis-wired app must not report ok."""
+    store = HistoryStore(tmp_path / "none.db")
+    app = create_app(
+        settings=Settings(db_path=str(tmp_path / "none.db"), sample_interval_s=3600),
+        store=store,
+        collectors=[],
+    )
+    with TestClient(app) as client:
+        body = client.get("/api/v1/health").json()
+        assert body["status"] == "degraded"
+        # The sampler is alive but has nothing to poll, so every source is
+        # still in its never-collected state; that must read as degraded.
+        assert all(s["ok"] is False for s in body["sources"])
+        assert all("no collection has completed yet" in (s["error"] or "")
+                   for s in body["sources"])

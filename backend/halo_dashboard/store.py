@@ -1,191 +1,183 @@
-"""SQLite history store (bead ahd-efk, decisions 4.1–4.3).
+"""SQLite history store (bead ahd-efk, decisions 4.1–4.3) on SQLModel.
 
-Single-file SQLite DB in WAL mode; survives restarts by simply reopening
-the file (decision 4.2 accepts small losses across restarts). Samples are
-written by the sampler every 5 s; points older than ~1 h are downsampled
-to per-minute means at query time (decision 4.2); rows older than the
-retention window (7 days) are pruned.
+Single-file SQLite DB in WAL mode; survives restarts by reopening the file
+(decision 4.2 accepts small losses across restarts). The sampler writes every
+5 s, points older than ~1 h are collapsed to per-minute means at query time,
+and rows past the retention window are pruned.
 
-Timestamps are stored as integer epoch seconds (UTC) and rendered as
-ISO-8601 ``Z`` strings at the API boundary (decision 5.3).
+Storage rules are not written down here. The schema and per-source field lists
+come from :mod:`.tables`, the window/bucket/coverage rules from
+:class:`.specs.HistorySpec`, and every statement is composed from SQLAlchemy
+column objects — no table or column name is interpolated into SQL text anymore
+(ahd-2zr.15).
 
-Connections are opened per operation: the sampler writes from the event
-loop while FastAPI sync endpoints read from threadpool threads, and WAL
-mode supports one writer + concurrent readers without locking pain at
-this scale (1–2 clients, one sample per 5 s).
+Session discipline (ahd-2zr.4): ``Session`` is not thread-safe, and this app
+writes from ``asyncio.to_thread`` while FastAPI's sync endpoints read from its
+threadpool. So ``NullPool`` plus one session per operation inside the calling
+thread, which is exactly the per-operation-connection behaviour the old raw
+``sqlite3`` layer had. ``AsyncSession``/``aiosqlite`` were rejected: 0.2 Hz
+writes do not justify the dependency.
+
+Timestamps are integer epoch seconds in the DB and ISO-8601 ``Z`` strings at
+the API boundary (decision 5.3).
 """
 
 from __future__ import annotations
 
-import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-WINDOW_SECONDS = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3600}
-DOWNSAMPLE_AFTER_S = 3600  # points older than ~1 h become per-minute means
+from sqlalchemy import NullPool, create_engine, delete, event, inspect, text
+from sqlmodel import Session, SQLModel
 
-# Columns whose averaged values must stay integers in the API shape.
-_INT_COLUMNS = {
-    "used_bytes", "total_bytes", "model_allocated_bytes", "in_flight",
-    "gtt_used_bytes", "model_gpu_bytes",
-    "dram_read_mb_per_s", "dram_write_mb_per_s",
-}
+from .specs import DEFAULT_HISTORY_POLICY, HistoryPolicy, HistorySpec
+from .tables import IMPLICIT_ROWID_NAMES, SOURCES, SourceSpec
+from .timeutils import epoch_now, iso_of_epoch
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS memory_sample (
-    t                     INTEGER NOT NULL,
-    used_bytes            INTEGER,
-    total_bytes           INTEGER,
-    model_allocated_bytes INTEGER,
-    gtt_used_bytes        INTEGER,
-    model_gpu_bytes       INTEGER,
-    dram_read_mb_per_s    INTEGER,
-    dram_write_mb_per_s   INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_memory_sample_t ON memory_sample (t);
-CREATE TABLE IF NOT EXISTS inference_sample (
-    t                      INTEGER NOT NULL,
-    prompt_tokens_per_s    REAL,
-    generated_tokens_per_s REAL,
-    kv_cache_usage_ratio   REAL,
-    in_flight              INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_inference_sample_t ON inference_sample (t);
-"""
-
-# Columns added after the first schema (ahd-krq); ALTER-ed in when an
-# existing DB predates them (SQLite has no IF NOT EXISTS for ADD COLUMN).
-_MEMORY_MIGRATION_COLUMNS = {
-    "gtt_used_bytes": "INTEGER",
-    "model_gpu_bytes": "INTEGER",
-    "dram_read_mb_per_s": "INTEGER",
-    "dram_write_mb_per_s": "INTEGER",
-}
+#: How long a connection waits for the write lock before failing. Explicit
+#: rather than leaning on the sqlite3 default of 5 s (ahd-2zr.10).
+BUSY_TIMEOUT_MS = 5000
 
 
-def _iso(epoch_s: int) -> str:
-    return (
-        datetime.fromtimestamp(epoch_s, tz=timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
+def _attach_pragmas(engine) -> None:
+    """Apply WAL and busy_timeout to *every* connection, not just the first.
 
+    WAL is persistent in the file, but busy_timeout is per-connection: without
+    it, a reader that arrives while the sampler holds the write lock fails
+    immediately with "database is locked" instead of waiting.
+    """
 
-def _epoch_now() -> int:
-    return int(datetime.now(timezone.utc).timestamp())
+    @event.listens_for(engine, "connect")
+    def _configure(dbapi_conn, _record) -> None:  # pragma: no cover - dialect hook
+        cursor = dbapi_conn.cursor()
+        cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.close()
 
 
 class HistoryStore:
-    def __init__(self, path: str | Path) -> None:
+    """Append-only history for every source declared in :data:`.tables.SOURCES`."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        policy: HistoryPolicy = DEFAULT_HISTORY_POLICY,
+        sample_interval_s: float = 5.0,
+    ) -> None:
         self.path = str(path)
+        self.policy = policy
+        self.sample_interval_s = sample_interval_s
         parent = str(Path(self.path).parent)
         if parent not in ("", "."):
             Path(parent).mkdir(parents=True, exist_ok=True)
-        with self._conn() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(_SCHEMA)
-            self._migrate(conn)
+        self.engine = create_engine(
+            f"sqlite:///{Path(self.path).resolve()}",
+            poolclass=NullPool,
+            connect_args={"check_same_thread": False},
+        )
+        _attach_pragmas(self.engine)
+        SQLModel.metadata.create_all(self.engine)
+        self._migrate()
+
+    # -- setup ---------------------------------------------------------------
+
+    def _migrate(self) -> None:
+        """Add columns a deployed database predates; ``create_all`` never ALTERs.
+
+        Generalises the old hardcoded ``_MEMORY_MIGRATION_COLUMNS`` dict: the
+        diff is between the model and ``PRAGMA table_info``, so declaring a new
+        column is the whole migration (ahd-2zr.4). The implicit-rowid names are
+        skipped — ALTER-ing one on would create a real column that shadows the
+        rowid the mapping relies on.
+        """
+        inspector = inspect(self.engine)
+        tables = inspector.get_table_names()
+        for spec in SOURCES.values():
+            if spec.table not in tables:
+                continue
+            existing = {c["name"] for c in inspector.get_columns(spec.table)}
+            for column in spec.model.__table__.columns:
+                if column.name in existing or column.name in IMPLICIT_ROWID_NAMES:
+                    continue
+                sql_type = column.type.compile(self.engine.dialect)
+                with self.engine.begin() as conn:
+                    conn.execute(
+                        text(f'ALTER TABLE "{spec.table}" ADD COLUMN "{column.name}" {sql_type}')
+                    )
+
+    def _session(self) -> Session:
+        return Session(self.engine)
 
     @staticmethod
-    def _migrate(conn: sqlite3.Connection) -> None:
-        """Add memory_sample columns introduced after the DB was created."""
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(memory_sample)")}
-        for name, decl in _MEMORY_MIGRATION_COLUMNS.items():
-            if name not in existing:
-                conn.execute(f"ALTER TABLE memory_sample ADD COLUMN {name} {decl}")
+    def _spec(source: str) -> SourceSpec:
+        try:
+            return SOURCES[source]
+        except KeyError as exc:
+            raise KeyError(
+                f"no history table for source {source!r}; add it to tables.SOURCES"
+            ) from exc
 
-    def _conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path)
+    # -- writes --------------------------------------------------------------
 
-    # -- writes ------------------------------------------------------------
-
-    def insert_memory(self, t: int, used_bytes: int | None, total_bytes: int | None,
-                      model_allocated_bytes: int | None, *,
-                      gtt_used_bytes: int | None = None,
-                      model_gpu_bytes: int | None = None,
-                      dram_read_mb_per_s: int | None = None,
-                      dram_write_mb_per_s: int | None = None) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                "INSERT INTO memory_sample (t, used_bytes, total_bytes,"
-                " model_allocated_bytes, gtt_used_bytes, model_gpu_bytes,"
-                " dram_read_mb_per_s, dram_write_mb_per_s)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (t, used_bytes, total_bytes, model_allocated_bytes,
-                 gtt_used_bytes, model_gpu_bytes, dram_read_mb_per_s,
-                 dram_write_mb_per_s),
-            )
-
-    def insert_inference(self, t: int, prompt_tokens_per_s: float | None,
-                         generated_tokens_per_s: float | None,
-                         kv_cache_usage_ratio: float | None, in_flight: int | None) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                "INSERT INTO inference_sample (t, prompt_tokens_per_s, generated_tokens_per_s,"
-                " kv_cache_usage_ratio, in_flight) VALUES (?, ?, ?, ?, ?)",
-                (t, prompt_tokens_per_s, generated_tokens_per_s, kv_cache_usage_ratio, in_flight),
-            )
+    def insert(self, source: str, t: int, payload: dict[str, Any]) -> None:
+        """Persist one sample. Keys absent from the payload become NULL columns;
+        payload keys the model does not declare are ignored."""
+        row = self._spec(source).row_from_payload(t, payload)
+        with self._session() as session:
+            session.add(row)
+            session.commit()
 
     def prune(self, retention_days: int = 7) -> None:
-        cutoff = _epoch_now() - retention_days * 24 * 3600
-        with self._conn() as conn:
-            conn.execute("DELETE FROM memory_sample WHERE t < ?", (cutoff,))
-            conn.execute("DELETE FROM inference_sample WHERE t < ?", (cutoff,))
+        cutoff = epoch_now() - retention_days * 24 * 3600
+        with self._session() as session:
+            for spec in SOURCES.values():
+                session.execute(delete(spec.model).where(spec.time_column < cutoff))
+            session.commit()
 
     # -- reads ---------------------------------------------------------------
 
-    def _query(self, table: str, columns: list[str], window: str) -> list[dict[str, Any]]:
-        """Window query: raw points for the last hour, per-minute means older.
+    def history(self, source: str, window: str) -> list[dict[str, Any]]:
+        """Chronological points (oldest first) shaped as the OpenAPI schemas.
 
-        Returns chronological points (oldest first) shaped as the OpenAPI
-        *HistoryPoint* schemas.
+        The collapsed region reports nulls for a bucket holding fewer rows
+        than ``HistorySpec.min_rows()``: ``AVG`` ignores NULLs and a failed
+        poll inserts no row at all, so without the row count a minute with one
+        lucky sample would look fully healthy (ahd-2zr.11a).
         """
-        now = _epoch_now()
-        start = now - WINDOW_SECONDS[window]
-        cutoff = now - DOWNSAMPLE_AFTER_S
-        cols = ", ".join(columns)
-        agg_cols = ", ".join(f"AVG({c}) AS {c}" for c in columns)
-        with self._conn() as conn:
-            old: list[tuple] = []
-            if cutoff > start:  # window reaches past ~1 h → downsample the tail
-                old = conn.execute(
-                    f"SELECT (t / 60) * 60 AS bucket, {agg_cols} FROM {table}"
-                    " WHERE t >= ? AND t < ? GROUP BY bucket ORDER BY bucket",
-                    (start, cutoff),
-                ).fetchall()
-            fresh = conn.execute(
-                f"SELECT t, {cols} FROM {table} WHERE t >= ? ORDER BY t",
-                (max(start, cutoff),),
-            ).fetchall()
-
+        spec = self._spec(source)
+        query = HistorySpec(
+            source=spec,
+            window=window,
+            policy=self.policy,
+            sample_interval_s=self.sample_interval_s,
+        )
         points: list[dict[str, Any]] = []
-        for row in old + list(fresh):
-            t, *vals = row
-            point: dict[str, Any] = {"t": _iso(int(t))}
-            for col, val in zip(columns, vals):
-                if val is None:
-                    point[col] = None
-                elif col in _INT_COLUMNS:
-                    point[col] = int(round(val))
-                else:
-                    point[col] = float(val) if isinstance(val, float) else val
-            points.append(point)
+        with self._session() as session:
+            aggregate = query.aggregate_stmt()
+            if aggregate is not None:
+                floor = query.min_rows()
+                for row in session.execute(aggregate):
+                    values = row._mapping
+                    sparse = values["n"] < floor
+                    point: dict[str, Any] = {"t": iso_of_epoch(int(values["bucket"]))}
+                    for name in spec.history:
+                        point[name] = (
+                            None if sparse else spec.coerce(name, values[name])
+                        )
+                    points.append(point)
+            for row in session.execute(query.raw_stmt()):
+                values = row._mapping
+                point = {"t": iso_of_epoch(int(values["t"]))}
+                for name in spec.history:
+                    point[name] = spec.coerce(name, values[name])
+                points.append(point)
         return points
 
-    def memory_history(self, window: str) -> list[dict[str, Any]]:
-        return self._query(
-            "memory_sample",
-            ["used_bytes", "model_allocated_bytes", "gtt_used_bytes",
-             "model_gpu_bytes", "dram_read_mb_per_s", "dram_write_mb_per_s"],
-            window,
-        )
-
-    def inference_history(self, window: str) -> list[dict[str, Any]]:
-        return self._query(
-            "inference_sample",
-            ["prompt_tokens_per_s", "generated_tokens_per_s",
-             "kv_cache_usage_ratio", "in_flight"],
-            window,
-        )
+    def count(self, source: str) -> int:
+        """Rows stored for a source (used by tests and the deploy smoke check)."""
+        spec = self._spec(source)
+        with self._session() as session:
+            return session.execute(
+                text(f'SELECT COUNT(*) FROM "{spec.table}"')  # noqa: S608 - name from SOURCES
+            ).scalar_one()

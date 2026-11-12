@@ -1,0 +1,148 @@
+"""Response models: the API contract as executable code (bead ahd-2zr.3).
+
+``docs/openapi.yaml`` is the contract, but until now nothing enforced it:
+endpoints returned bare ``dict[str, Any]`` and the generated docs were
+disabled, so a collector key typo silently became an API change and the
+hand-written contract tests could drift from the YAML in the other
+direction while staying green.
+
+These models mirror the YAML component-for-component. The data payloads
+use ``extra="forbid"`` on purpose: an unexpected key is a backend bug, and
+failing loudly (500, logged) is better than FastAPI silently dropping the
+field — decision 5.4 reserves 500 for exactly this class of fault.
+``tests/test_openapi_contract.py`` checks these shapes against the YAML.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class _StrictPayload(BaseModel):
+    """Payload whose field set is closed: unknown keys are a bug, not data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# -- envelopes -------------------------------------------------------------
+
+
+class SourceStatus(BaseModel):
+    """``SourceStatus`` in the spec: the common envelope (decision 5.4)."""
+
+    source: str
+    ok: bool
+    stale: bool
+    error: str | None = None
+    timestamp: str
+
+
+# -- memory ----------------------------------------------------------------
+
+
+class MemoryData(_StrictPayload):
+    """Unified-memory snapshot, all sizes in bytes."""
+
+    total_bytes: int
+    used_bytes: int
+    available_bytes: int
+    model_allocated_bytes: int | None = None
+    model_file_backed_bytes: int | None = None
+    model_anonymous_bytes: int | None = None
+    model_split_error: str | None = None
+    gtt_used_bytes: int | None = None
+    gtt_total_bytes: int | None = None
+    vram_used_bytes: int | None = None
+    vram_total_bytes: int | None = None
+    model_gpu_bytes: int | None = None
+    dram_read_mb_per_s: int | None = None
+    dram_write_mb_per_s: int | None = None
+
+
+class MemoryResult(SourceStatus):
+    data: MemoryData | None = None
+
+
+class MemoryHistoryPoint(_StrictPayload):
+    t: str
+    used_bytes: int | None = None
+    model_allocated_bytes: int | None = None
+    gtt_used_bytes: int | None = None
+    model_gpu_bytes: int | None = None
+    dram_read_mb_per_s: int | None = None
+    dram_write_mb_per_s: int | None = None
+
+
+class MemoryHistoryResult(SourceStatus):
+    window: str
+    points: list[MemoryHistoryPoint]
+
+
+# -- inference --------------------------------------------------------------
+
+
+class InferenceData(_StrictPayload):
+    """Halogen runtime snapshot (spike 2 field names)."""
+
+    status: Literal["idle", "busy"]
+    model: str | None = None
+    version_api: str | None = None
+    version_engine: str | None = None
+    slots: int | None = None
+    in_flight: int | None = None
+    queued: int | None = None
+    prompt_tokens_per_s: float | None = None
+    generated_tokens_per_s: float | None = None
+    prompt_tokens_total: int | None = None
+    tokens_predicted_total: int | None = None
+    requests_total: int | None = None
+    kv_cache_tokens: int | None = None
+    kv_cache_total_tokens: int | None = None
+    kv_cache_usage_ratio: float | None = None
+    prompt_cache_bytes: int | None = None
+
+
+class InferenceResult(SourceStatus):
+    data: InferenceData | None = None
+
+
+class InferenceHistoryPoint(_StrictPayload):
+    t: str
+    prompt_tokens_per_s: float | None = None
+    generated_tokens_per_s: float | None = None
+    kv_cache_usage_ratio: float | None = None
+    in_flight: int | None = None
+
+
+class InferenceHistoryResult(SourceStatus):
+    window: str
+    points: list[InferenceHistoryPoint]
+
+
+# -- health -----------------------------------------------------------------
+
+
+class SamplerHealth(BaseModel):
+    """Sampler liveness, so ``status: ok`` means *fresh*, not *once worked*."""
+
+    last_tick_age_s: float | None
+    ticks: int
+    errors: int
+
+
+class SourceHealth(BaseModel):
+    source: str
+    ok: bool
+    stale: bool
+    error: str | None = None
+    age_s: float | None = None
+    consecutive_failures: int = 0
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    time: str
+    sampler: SamplerHealth
+    sources: list[SourceHealth]

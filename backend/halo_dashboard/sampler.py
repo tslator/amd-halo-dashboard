@@ -3,18 +3,34 @@
 The sampler owns the *latest* source results that the API serves, writes
 fresh successful samples to the SQLite store, and prunes old rows once a
 minute. It runs as an asyncio task managed by the FastAPI lifespan.
+
+Two hardening rules, both from ahd-2zr.1:
+
+* A tick must never kill the loop. Collector crashes were already absorbed,
+  but a store error (disk full, locked DB, read-only state dir) propagated
+  out of ``run``, ended the task and left the API serving the last cached
+  envelope forever while ``/health`` still reported ``ok``.
+* The loop must be observable. It keeps tick/error counters and a
+  per-source consecutive-failure count, and logs state transitions rather
+  than every tick (ahd-2zr.2).
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+import contextlib
+import time
 from typing import Any
 
-from .collectors.base import Collector, utc_now_iso
+from .collectors.base import Collector
+from .log import get_logger
 from .store import HistoryStore
+from .tables import SOURCES
+from .timeutils import epoch_now, iso_to_epoch, utc_now_iso
 
 _PRUNE_EVERY_N_TICKS = 12  # every 12 × 5 s = 60 s
+
+log = get_logger("sampler")
 
 
 class Sampler:
@@ -26,64 +42,137 @@ class Sampler:
         self.retention_days = retention_days
         #: source name -> latest source result object (decision 5.4 envelope)
         self.latest: dict[str, dict[str, Any]] = {}
+        #: source name -> consecutive ticks that came back not-ok
+        self.consecutive_failures: dict[str, int] = {}
+        self.ticks = 0
+        #: ticks lost to an unexpected error (persist/prune/collector crash)
+        self.errors = 0
+        #: ticks that outlasted the interval (see run(); ahd-2zr.13)
+        self.slow_ticks = 0
+        #: source names warned about for having no history table (ahd-2zr.6)
+        self._unpersisted: set[str] = set()
+        self._last_tick: float | None = None  # time.monotonic()
         self._task: asyncio.Task | None = None
 
+    # -- lifecycle -----------------------------------------------------------
+
     def start(self) -> None:
-        if self._task is None:
+        """Start the loop, restarting it if a previous task exited."""
+        if self._task is None or self._task.done():
             self._task = asyncio.create_task(self.run(), name="halo-sampler")
 
     async def stop(self) -> None:
         if self._task is not None:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
             self._task = None
+
+    def age_seconds(self) -> float | None:
+        """Seconds since the last completed tick; ``None`` before the first."""
+        return None if self._last_tick is None else time.monotonic() - self._last_tick
+
+    # -- loop ----------------------------------------------------------------
 
     async def run(self) -> None:
         tick = 0
         while True:
             await asyncio.sleep(self.interval_s)
-            await self.collect_once()
-            tick += 1
-            if tick % _PRUNE_EVERY_N_TICKS == 0:
-                await asyncio.to_thread(self.store.prune, self.retention_days)
+            started = time.monotonic()
+            try:
+                await self.collect_once()
+                tick += 1
+                if tick % _PRUNE_EVERY_N_TICKS == 0:
+                    await asyncio.to_thread(self.store.prune, self.retention_days)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a dead sampler is worse than a noisy one
+                self.errors += 1
+                log.exception("sampler tick failed; continuing")
+            # The loop is serial by construction, so a slow upstream delays the
+            # next tick instead of overlapping it (ahd-2zr.13). That is the safe
+            # failure mode, but it is invisible unless it is measured: once a
+            # tick costs more than the interval, the cadence is duty-cycled and
+            # history starts falling behind in wall-clock terms.
+            elapsed = time.monotonic() - started
+            if elapsed > self.interval_s:
+                self.slow_ticks += 1
+                log.warning(
+                    "tick took %.2fs, longer than the %.2fs interval; sampling is duty-cycled",
+                    elapsed,
+                    self.interval_s,
+                )
 
     async def collect_once(self) -> None:
         """One poll round: collect all sources, cache results, persist samples."""
         results = await asyncio.gather(
             *(c.collect() for c in self.collectors), return_exceptions=True
         )
-        for collector, result in zip(self.collectors, results):
+        for collector, result in zip(self.collectors, results, strict=True):
+            name = collector.name
             if isinstance(result, BaseException):
                 # Collectors swallow their own errors; this is a belt-and-
                 # braces guard against a buggy/custom collector.
+                log.exception("collector %s crashed", name, exc_info=result)
                 result = {
-                    "source": collector.name,
+                    "source": name,
                     "ok": False,
                     "stale": True,
                     "error": f"collector crashed: {result!r}",
                     "timestamp": utc_now_iso(),
                     "data": None,
                 }
-            self.latest[collector.name] = result
-            if result["ok"] and result["data"] is not None:
-                await asyncio.to_thread(self._persist, collector.name, result["data"])
+            self._track(name, result)
+            self.latest[name] = result
+            if result.get("ok") and result.get("data") is not None:
+                try:
+                    await asyncio.to_thread(self._persist, name, result)
+                except Exception:  # noqa: BLE001
+                    self.errors += 1
+                    log.exception("could not persist %s sample; history falls behind", name)
+        self.ticks += 1
+        self._last_tick = time.monotonic()
 
-    def _persist(self, source: str, data: dict[str, Any]) -> None:
-        t = int(datetime.now(timezone.utc).timestamp())
-        if source == "memory":
-            self.store.insert_memory(
-                t, data.get("used_bytes"), data.get("total_bytes"),
-                data.get("model_allocated_bytes"),
-                gtt_used_bytes=data.get("gtt_used_bytes"),
-                model_gpu_bytes=data.get("model_gpu_bytes"),
-                dram_read_mb_per_s=data.get("dram_read_mb_per_s"),
-                dram_write_mb_per_s=data.get("dram_write_mb_per_s"),
-            )
-        elif source == "inference":
-            self.store.insert_inference(
-                t, data.get("prompt_tokens_per_s"), data.get("generated_tokens_per_s"),
-                data.get("kv_cache_usage_ratio"), data.get("in_flight"),
-            )
+    def _track(self, name: str, result: dict[str, Any]) -> None:
+        """Update failure counters and log degradation/recovery edges only."""
+        ok = bool(result.get("ok"))
+        previous = self.latest.get(name)
+        failures = self.consecutive_failures.get(name, 0)
+        self.consecutive_failures[name] = 0 if ok else failures + 1
+        if previous is None:
+            if not ok:
+                log.warning("source %s unavailable: %s", name, result.get("error"))
+            return
+        if bool(previous.get("ok")) and not ok:
+            log.warning("source %s degraded: %s", name, result.get("error"))
+        elif not bool(previous.get("ok")) and ok:
+            log.info("source %s recovered after %d failed tick(s)", name, failures)
+
+    # -- persistence ----------------------------------------------------------
+
+    def _persist(self, source: str, result: dict[str, Any]) -> None:
+        """Write one sample, stamped with the envelope's own time.
+
+        Using the collection timestamp rather than "now at insert time"
+        keeps history and the snapshot endpoint agreeing about when a
+        reading happened — a slow upstream used to shift every series
+        backwards by up to the collector timeout (ahd-2zr.12).
+
+        The column mapping belongs to the registry, not this module, so a new
+        source needs no edit here (ahd-2zr.6). A source with no entry is still
+        served by the API but has no history: a configuration mistake worth
+        naming once instead of a silent gap.
+        """
+        if source not in SOURCES:
+            if source not in self._unpersisted:
+                self._unpersisted.add(source)
+                log.warning(
+                    "source %s has no entry in tables.SOURCES; its data is served "
+                    "but not recorded in history",
+                    source,
+                )
+            return
+        t = iso_to_epoch(result.get("timestamp"))
+        if t is None:
+            t = epoch_now()
+        self.store.insert(source, t, result["data"])

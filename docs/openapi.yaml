@@ -32,7 +32,8 @@ paths:
       summary: Aggregate service + source health
       description: |
         Liveness of the dashboard backend itself plus the state of each
-        collector source. `status` is `ok` when every source is `ok`,
+        collector source. `status` is `ok` when every source is `ok` and
+        the sampler has completed a tick within 3 sampling intervals,
         otherwise `degraded`. Always 200 while the backend process is up.
       responses:
         "200":
@@ -155,6 +156,7 @@ components:
     MemoryData:
       type: object
       description: Unified-memory snapshot, all sizes in bytes.
+      additionalProperties: false
       required: [total_bytes, used_bytes, available_bytes]
       properties:
         total_bytes:
@@ -229,6 +231,7 @@ components:
       description: >
         Halogen runtime snapshot. Field names mirror the spike-2 series;
         see docs/spike-2-halogen-metrics.md for provenance.
+      additionalProperties: false
       required: [status]
       properties:
         status:
@@ -300,6 +303,7 @@ components:
 
     MemoryHistoryPoint:
       type: object
+      additionalProperties: false
       required: [t]
       properties:
         t:
@@ -320,6 +324,7 @@ components:
 
     InferenceHistoryPoint:
       type: object
+      additionalProperties: false
       required: [t]
       properties:
         t:
@@ -370,18 +375,40 @@ components:
 
     HealthResponse:
       type: object
-      required: [status, time, sources]
+      additionalProperties: false
+      required: [status, time, sampler, sources]
       properties:
         status:
           type: string
           enum: [ok, degraded]
+          description: >
+            `ok` requires every source to be `ok` *and* the sampler task to
+            have completed a tick within 3 sampling intervals — a dead
+            sampler must not keep reporting `ok` from cached data
+            (ahd-2zr.1). An empty source set is `degraded`.
         time:
           type: string
           format: date-time
+        sampler:
+          type: object
+          additionalProperties: false
+          required: [last_tick_age_s, ticks, errors]
+          description: Sampler liveness, so `ok` means fresh rather than once-worked.
+          properties:
+            last_tick_age_s:
+              type: ["number", "null"]
+              description: Seconds since the last completed tick; null before the first.
+            ticks:
+              type: integer
+              description: Ticks completed since start.
+            errors:
+              type: integer
+              description: Ticks lost to an unexpected error (persist/prune/crash).
         sources:
           type: array
           items:
             type: object
+            additionalProperties: false
             required: [source, ok, stale]
             properties:
               source:
@@ -393,3 +420,9 @@ components:
                 type: boolean
               error:
                 type: ["string", "null"]
+              age_s:
+                type: ["number", "null"]
+                description: Seconds since this source's data was collected.
+              consecutive_failures:
+                type: integer
+                description: Consecutive ticks this source came back not-ok.

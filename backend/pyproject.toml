@@ -7,19 +7,40 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
     "httpx>=0.27",
+    "sqlmodel>=0.0.49",
 ]
 
 [dependency-groups]
 dev = [
+    "jsonschema>=4.26.0",
     "pytest>=8",
+    "pyyaml>=6.0.3",
+    "ruff>=0.17.4",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[project.scripts]
+# Console entrypoint: binds from HALO_BIND_* (the uvicorn-string form in the
+# systemd unit cannot honour them; ahd-2zr.7).
+halo-dashboard-backend = "halo_dashboard.main:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["halo_dashboard"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["halo_dashboard", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests deliberately assert on crash paths and use short fixtures.
+"tests/*" = ["B017", "SIM105"]

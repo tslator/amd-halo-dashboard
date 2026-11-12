@@ -1,0 +1,161 @@
+"""Live responses validated against docs/openapi.yaml (bead ahd-2zr.3).
+
+The contract tests in ``test_api_contract.py`` encode hand-written
+expectations, so the YAML and the code could drift in opposite directions
+while the suite stayed green. This module closes that loop: every endpoint
+response is validated against the schema the YAML actually declares, and a
+payload with an undeclared field must fail.
+"""
+
+from pathlib import Path
+
+import jsonschema
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+from halo_dashboard.config import Settings
+from halo_dashboard.main import create_app
+from halo_dashboard.store import HistoryStore
+from tests.test_api_contract import (
+    INF_DATA,
+    MEM_DATA,
+    FakeCollector,
+    check_envelope,
+    make_client,
+    seed_store,
+)
+
+SPEC_PATH = Path(__file__).resolve().parents[2] / "docs" / "openapi.yaml"
+SPEC = yaml.safe_load(SPEC_PATH.read_text())
+VALIDATOR = jsonschema.Draft202012Validator  # OpenAPI 3.1 uses JSON Schema 2020-12
+
+
+def resolve(node):
+    """Inline every ``$ref`` so jsonschema can validate the result as-is."""
+    if isinstance(node, dict):
+        if "$ref" in node:
+            target = SPEC
+            for part in node["$ref"].lstrip("#/").split("/"):
+                target = target[part]
+            return resolve(target)
+        return {k: resolve(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [resolve(v) for v in node]
+    return node
+
+
+def response_schema(path: str) -> dict:
+    """Merged schema for a GET endpoint's 200 response."""
+    media = SPEC["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
+    schema = resolve(media["schema"])
+    if "allOf" in schema:  # SourceStatus + the per-endpoint extra fields
+        merged: dict = {"type": "object", "properties": {}, "required": []}
+        for part in schema["allOf"]:
+            merged["properties"].update(part.get("properties", {}))
+            merged["required"].extend(part.get("required", []))
+        return merged
+    return schema
+
+
+def check(path: str, payload: dict) -> None:
+    VALIDATOR(response_schema(path)).validate(payload)
+
+
+# -- endpoints ----------------------------------------------------------------
+
+
+def test_spec_declares_every_endpoint():
+    assert set(SPEC["paths"]) == {
+        "/api/v1/health", "/api/v1/memory", "/api/v1/inference",
+        "/api/v1/memory/history", "/api/v1/inference/history",
+    }
+
+
+def test_health_response_matches_spec(tmp_path):
+    with make_client(tmp_path) as client:
+        check("/api/v1/health", client.get("/api/v1/health").json())
+
+
+def test_memory_snapshot_matches_spec(tmp_path):
+    with make_client(tmp_path) as client:
+        check("/api/v1/memory", client.get("/api/v1/memory").json())
+
+
+def test_inference_snapshot_matches_spec(tmp_path):
+    with make_client(tmp_path) as client:
+        check("/api/v1/inference", client.get("/api/v1/inference").json())
+
+
+def test_memory_history_matches_spec(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/memory/history", params={"window": "6h"}).json()
+        check("/api/v1/memory/history", body)
+        assert body["points"], "seeded store should produce points"
+
+
+def test_inference_history_matches_spec(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        check("/api/v1/inference/history", client.get("/api/v1/inference/history").json())
+
+
+def test_degraded_envelopes_still_match_spec(tmp_path):
+    """The stale/never-succeeded states are contract states, not exceptions."""
+    for mode in ("stale", "never"):
+        with make_client(tmp_path, mem_mode=mode, inf_mode=mode) as client:
+            for path in ("/api/v1/memory", "/api/v1/inference", "/api/v1/health"):
+                body = client.get(path).json()
+                check(path, body)
+                if path != "/api/v1/health":
+                    check_envelope(body, path.rsplit("/", 1)[1])
+
+
+# -- drift detection ----------------------------------------------------------
+
+
+def test_spec_rejects_undeclared_memory_field():
+    """The YAML is closed: a new collector key is a contract change, not data."""
+    bad = dict(MEM_DATA, model_temperature_c=61.0)
+    with pytest.raises(jsonschema.ValidationError):
+        VALIDATOR(response_schema("/api/v1/memory")).validate(
+            {"source": "memory", "ok": True, "stale": False,
+             "timestamp": "2026-11-11T12:00:00Z", "data": bad}
+        )
+
+
+def test_spec_rejects_undeclared_inference_field():
+    bad = dict(INF_DATA, surprise=1)
+    with pytest.raises(jsonschema.ValidationError):
+        VALIDATOR(response_schema("/api/v1/inference")).validate(
+            {"source": "inference", "ok": True, "stale": False,
+             "timestamp": "2026-11-11T12:00:00Z", "data": bad}
+        )
+
+
+def test_endpoint_rejects_undeclared_field_at_runtime(tmp_path):
+    """Same rule enforced by the response model: a stray key is a 500, not a
+    silently dropped field (decision 5.4 reserves 500 for backend faults)."""
+    store = HistoryStore(tmp_path / "extra.db")
+    app = create_app(
+        settings=Settings(db_path=str(tmp_path / "extra.db"), sample_interval_s=3600),
+        store=store,
+        collectors=[
+            FakeCollector("memory", "ok", dict(MEM_DATA, model_temperature_c=61.0)),
+            FakeCollector("inference", "ok", INF_DATA),
+        ],
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert client.get("/api/v1/memory").status_code == 500
+        assert client.get("/api/v1/inference").status_code == 200
+
+
+def test_response_models_agree_with_spec():
+    """The Pydantic models and the YAML must declare the same field sets."""
+    from halo_dashboard.models import InferenceData, MemoryData
+
+    for model, path in ((MemoryData, "/api/v1/memory"), (InferenceData, "/api/v1/inference")):
+        data_schema = response_schema(path)["properties"]["data"]
+        if "oneOf" in data_schema:  # data is `oneOf: [<Data>, null]`
+            data_schema = next(s for s in data_schema["oneOf"] if s.get("type") == "object")
+        assert set(data_schema["properties"]) == set(model.model_fields), path
