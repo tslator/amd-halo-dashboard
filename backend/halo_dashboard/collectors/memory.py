@@ -43,11 +43,13 @@ The split stays best-effort: a split failure never degrades ``ok``/``stale``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import struct
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .base import LastGoodMixin, utc_now_iso
 
@@ -160,6 +162,7 @@ class MemoryCollector(LastGoodMixin):
         drm_device_path: str | Path = "/sys/class/drm/card0/device",
         kfd_proc_path: str | Path = "/sys/class/kfd/kfd/proc",
     ) -> None:
+        super().__init__()
         self.meminfo_path = Path(meminfo_path)
         self.proc_root = Path(proc_root)
         self.pid_finder = pid_finder or _default_pid_finder
@@ -236,12 +239,10 @@ class MemoryCollector(LastGoodMixin):
         meminfo half defines ok/stale.
         """
         dram: tuple[int, int] | None = None
-        try:
+        with contextlib.suppress(OSError):
             dram = parse_gpu_metrics(
                 (self.drm_device_path / "gpu_metrics").read_bytes()
             )
-        except OSError:
-            pass
         read_mbps, write_mbps = dram if dram is not None else (None, None)
         return {
             "gtt_used_bytes": _read_int_file(self.drm_device_path / "mem_info_gtt_used"),

@@ -105,6 +105,7 @@ class InferenceCollector(LastGoodMixin):
         timeout_s: float = DEFAULT_TIMEOUT_S,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        super().__init__()
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
         self._client = client
@@ -123,10 +124,18 @@ class InferenceCollector(LastGoodMixin):
     async def collect(self) -> dict[str, Any]:
         try:
             client = await self._get_client()
+            # return_exceptions=True so a failing /health cannot leave the
+            # sibling /metrics task orphaned with an unretrieved exception;
+            # the first error is re-raised to keep the message below intact
+            # (ahd-2zr.13).
             health_resp, metrics_resp = await asyncio.gather(
                 client.get(f"{self.base_url}/health"),
                 client.get(f"{self.base_url}/metrics"),
+                return_exceptions=True,
             )
+            for resp in (health_resp, metrics_resp):
+                if isinstance(resp, BaseException):
+                    raise resp
             health_resp.raise_for_status()
             metrics_resp.raise_for_status()
             data = map_inference_data(

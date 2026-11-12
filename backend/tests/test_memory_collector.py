@@ -1,19 +1,18 @@
 """Unit tests for the unified-memory collector (bead ahd-l35, ahd-5c1, ahd-krq)."""
 
 import asyncio
-import json
 import os
 import struct
 from pathlib import Path
 
 import pytest
-from conftest import FIXTURES
-
 from halo_dashboard.collectors.memory import (
     MemoryCollector,
     _parse_smaps_rollup,
     parse_meminfo,
 )
+
+from conftest import FIXTURES
 
 MEMINFO_TEXT = (FIXTURES / "spike1-meminfo.txt").read_text()
 

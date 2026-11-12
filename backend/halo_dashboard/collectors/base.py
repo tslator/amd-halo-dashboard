@@ -13,13 +13,11 @@ is null only if the collector has *never* succeeded.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
+from ..timeutils import utc_now_iso
 
-def utc_now_iso() -> str:
-    """ISO-8601 UTC timestamp with a trailing Z (decision 5.3)."""
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+__all__ = ["Collector", "LastGoodMixin", "utc_now_iso"]
 
 
 @runtime_checkable
@@ -34,11 +32,24 @@ class Collector(Protocol):
 
 
 class LastGoodMixin:
-    """Bookkeeping for the last-good/degraded envelope shared by collectors."""
+    """Bookkeeping for the last-good/degraded envelope shared by collectors.
+
+    State is per-instance and set in ``__init__`` (ahd-2zr.14): as
+    class-level attributes these were the shared-mutable-default trap
+    waiting to fire, and there was no way to reset a collector between
+    tests. Subclasses must call ``super().__init__()``.
+    """
 
     name: str = "unknown"
-    _last_good: dict[str, Any] | None = None
-    _last_good_ts: str | None = None
+
+    def __init__(self) -> None:
+        self._last_good: dict[str, Any] | None = None
+        self._last_good_ts: str | None = None
+
+    def reset(self) -> None:
+        """Forget everything (used by tests; never called in production)."""
+        self._last_good = None
+        self._last_good_ts = None
 
     def _success(self, data: dict[str, Any], ts: str) -> dict[str, Any]:
         self._last_good = data

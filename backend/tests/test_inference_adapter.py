@@ -8,14 +8,13 @@ import json
 
 import httpx
 import pytest
-
-from conftest import FIXTURES
-
 from halo_dashboard.collectors.inference import (
     InferenceCollector,
     parse_build_info,
     parse_prometheus,
 )
+
+from conftest import FIXTURES
 
 HEALTH = json.loads((FIXTURES / "halogen-health.json").read_text())
 METRICS_TEXT = (FIXTURES / "halogen-metrics.txt").read_text()
