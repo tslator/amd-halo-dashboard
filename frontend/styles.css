@@ -163,6 +163,7 @@ body {
 
 /* ── Throughput tiles ────────────────────────────────────────────── */
 .tile-row { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-bottom: .6rem; }
+.tile-row.cols-3 { grid-template-columns: repeat(3, 1fr); }
 .tile {
   border: 1px solid var(--panel-edge); border-radius: 8px;
   padding: .5rem .7rem; text-align: center; background: #10151c;

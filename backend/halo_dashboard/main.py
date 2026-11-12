@@ -2,8 +2,9 @@
 
 Binds 127.0.0.1:8777 (nginx on :8082 is the LAN front door; decisions
 6.1–6.3: LAN-only, plain HTTP, no auth). The sampler task is managed by
-the app lifespan: it starts on startup, collects immediately, then polls
-every HALO_SAMPLE_INTERVAL_S seconds.
+the app lifespan: it starts on startup, collects immediately, then samples
+each source on its own cadence (``HALO_SAMPLE_INTERVAL_S`` default,
+``HALO_SAMPLE_INTERVAL_<SOURCE>_S`` overrides; ahd-27i).
 
 Error contract (decision 5.4): collector failures are expressed *inside*
 the response body (ok=false / stale=true / error, last good data) and
@@ -33,6 +34,8 @@ from .collectors.base import Collector, utc_now_iso
 from .collectors.cpu import CpuCollector
 from .collectors.inference import InferenceCollector
 from .collectors.memory import MemoryCollector
+from .collectors.power import PowerCollector
+from .collectors.temperature import TempCollector
 from .config import Settings
 from .log import configure_logging, get_logger
 from .models import (
@@ -43,9 +46,13 @@ from .models import (
     InferenceResult,
     MemoryHistoryResult,
     MemoryResult,
+    PowerHistoryResult,
+    PowerResult,
     SamplerHealth,
     SourceHealth,
     StreamSnapshot,
+    TempHistoryResult,
+    TempResult,
 )
 from .sampler import Sampler, not_collected_envelope
 from .specs import Window, freshness_for_interval
@@ -96,14 +103,22 @@ def create_app(
     async def lifespan(app: FastAPI):
         app.state.settings = settings
         app.state.store = store or HistoryStore(
-            settings.resolved_db_path, sample_interval_s=settings.sample_interval_s
+            settings.resolved_db_path,
+            sample_interval_s=settings.sample_interval_s,
+            source_intervals=settings.source_interval_overrides,
         )
         owned = collectors is None
         app.state.collectors = list(collectors) if collectors is not None else [
             MemoryCollector(),
             InferenceCollector(settings.halogen_base_url),
             CpuCollector(),
+            TempCollector(),
+            PowerCollector(),
         ]
+        # Per-source cadence (ahd-27i): the settings own the schedule, so an
+        # injected or custom collector is armed from the same knobs.
+        for c in app.state.collectors:
+            c.interval_s = settings.interval_for(c.name)
         app.state.broadcaster = Broadcaster()
         sampler = Sampler(app.state.collectors, app.state.store,
                           interval_s=settings.sample_interval_s,
@@ -111,9 +126,8 @@ def create_app(
                           broadcaster=app.state.broadcaster)
         app.state.sampler = sampler
         log.info(
-            "starting: sources=%s interval=%.1fs db=%s",
-            ",".join(c.name for c in app.state.collectors),
-            settings.sample_interval_s,
+            "starting: %s db=%s",
+            ", ".join(f"{c.name}={c.interval_s:g}s" for c in app.state.collectors),
             app.state.store.path,
         )
         await sampler.collect_once()  # first data available before serving
@@ -152,25 +166,31 @@ def create_app(
         """Liveness of the *sampler*, not just of the last cached envelope.
 
         ``ok`` requires every source to be ok, the sampler task to have
-        completed a tick within ``3 × HALO_SAMPLE_INTERVAL_S``, and at
-        least one source to exist — a dead task or a mis-wired app with no
-        collectors reports ``degraded`` instead of ``ok`` (ahd-2zr.1, .16).
+        completed a sub-tick within ``3 ×`` the *slowest* source interval,
+        and at least one source to exist — a dead task or a mis-wired app
+        with no collectors reports ``degraded`` instead of ``ok``
+        (ahd-2zr.1, .16). Freshness is per-source (ahd-27i): a 2 s memory
+        source goes stale three ticks in, not three inference ticks in.
         """
         sampler: Sampler = app.state.sampler
-        freshness = freshness_for_interval(settings.sample_interval_s)
+        freshness = {
+            name: freshness_for_interval(settings.interval_for(name))
+            for name in SOURCE_NAMES
+        }
         sources = [
             SourceHealth(
                 source=name,
                 ok=bool(latest(name).get("ok")),
                 stale=bool(latest(name).get("stale")),
                 error=latest(name).get("error"),
-                age_s=freshness.age_seconds(latest(name)),
+                age_s=freshness[name].age_seconds(latest(name)),
                 consecutive_failures=sampler.consecutive_failures.get(name, 0),
             )
             for name in SOURCE_NAMES
         ]
         tick_age_s = sampler.age_seconds()
-        sampler_fresh = tick_age_s is not None and tick_age_s <= freshness.max_age_s
+        sampler_max_age = max(f.max_age_s for f in freshness.values())
+        sampler_fresh = tick_age_s is not None and tick_age_s <= sampler_max_age
         healthy = bool(sources) and all(s.ok for s in sources) and sampler_fresh
         return HealthResponse(
             status="ok" if healthy else "degraded",
@@ -194,12 +214,20 @@ def create_app(
     def get_cpu() -> dict[str, Any]:
         return latest("cpu")
 
+    @app.get("/api/v1/temp", response_model=TempResult)
+    def get_temp() -> dict[str, Any]:
+        return latest("temperature")
+
+    @app.get("/api/v1/power", response_model=PowerResult)
+    def get_power() -> dict[str, Any]:
+        return latest("power")
+
     @app.get("/api/v1/stream")
     async def get_stream() -> Response:
         """SSE snapshot stream (decision 5.1 as amended by ahd-zml).
 
-        One ``snapshot`` event per sampler tick carrying all three source
-        envelopes; heartbeat comment lines between ticks keep proxies from
+        One ``snapshot`` event per sampler tick carrying every source
+        envelope; heartbeat comment lines between ticks keep proxies from
         idling the connection. The REST snapshot routes stay permanently as
         the polling fallback.
         """
@@ -267,6 +295,14 @@ def create_app(
     @app.get("/api/v1/cpu/history", response_model=CpuHistoryResult)
     def get_cpu_history(window: Window = "1h") -> dict[str, Any]:
         return history_result("cpu", window)
+
+    @app.get("/api/v1/temp/history", response_model=TempHistoryResult)
+    def get_temp_history(window: Window = "1h") -> dict[str, Any]:
+        return history_result("temperature", window)
+
+    @app.get("/api/v1/power/history", response_model=PowerHistoryResult)
+    def get_power_history(window: Window = "1h") -> dict[str, Any]:
+        return history_result("power", window)
 
     return app
 

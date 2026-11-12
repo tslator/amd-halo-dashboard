@@ -1,9 +1,10 @@
 """SQLite history store (bead ahd-efk, decisions 4.1–4.3) on SQLModel.
 
 Single-file SQLite DB in WAL mode; survives restarts by reopening the file
-(decision 4.2 accepts small losses across restarts). The sampler writes every
-5 s, points older than ~1 h are collapsed to per-minute means at query time,
-and rows past the retention window are pruned.
+(decision 4.2 accepts small losses across restarts). The sampler writes on
+each source's own cadence (default 5 s, per-source since ahd-27i), points
+older than ~1 h are collapsed to per-minute means at query time, and rows
+past the retention window are pruned.
 
 Storage rules are not written down here. The schema and per-source field lists
 come from :mod:`.tables`, the window/bucket/coverage rules from
@@ -64,10 +65,16 @@ class HistoryStore:
         *,
         policy: HistoryPolicy = DEFAULT_HISTORY_POLICY,
         sample_interval_s: float = 5.0,
+        source_intervals: dict[str, float] | None = None,
     ) -> None:
+        """``sample_interval_s`` is the default cadence; ``source_intervals``
+        carries per-source overrides (ahd-27i). The coverage rule counts
+        expected rows per bucket from the *source's own* interval — feeding
+        it the wrong one silently misjudges bucket sparsity (ahd-2zr.11a)."""
         self.path = str(path)
         self.policy = policy
         self.sample_interval_s = sample_interval_s
+        self.source_intervals = dict(source_intervals or {})
         parent = str(Path(self.path).parent)
         if parent not in ("", "."):
             Path(parent).mkdir(parents=True, exist_ok=True)
@@ -150,7 +157,7 @@ class HistoryStore:
             source=spec,
             window=window,
             policy=self.policy,
-            sample_interval_s=self.sample_interval_s,
+            sample_interval_s=self.source_intervals.get(source, self.sample_interval_s),
         )
         points: list[dict[str, Any]] = []
         with self._session() as session:

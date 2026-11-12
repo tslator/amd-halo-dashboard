@@ -93,6 +93,63 @@
     </div>
   </section>
 
+  <!-- ── Temperature panel ────────────────────────────────────────── -->
+  <section class="panel" id="temp-panel" aria-labelledby="temp-title">
+    <div class="panel-head">
+      <h2 id="temp-title">Temperature <span class="tag">hwmon</span></h2>
+      <span class="last-updated" id="temp-updated">waiting for first reading…</span>
+    </div>
+    <div class="banner" id="temp-banner" role="status" hidden></div>
+    <div class="panel-body" id="temp-body">
+
+      <div class="tile-row cols-3">
+        <div class="tile">
+          <span class="tile-value" id="temp-cpu">—</span>
+          <span class="tile-label">CPU (Tctl)</span>
+        </div>
+        <div class="tile">
+          <span class="tile-value" id="temp-gpu">—</span>
+          <span class="tile-label">GPU (edge)</span>
+        </div>
+        <div class="tile">
+          <span class="tile-value" id="temp-ssd">—</span>
+          <span class="tile-label">SSD (composite)</span>
+        </div>
+      </div>
+
+      <div class="chart-box">
+        <canvas id="temp-chart" aria-label="Temperature history chart"></canvas>
+      </div>
+      <div class="chart-note" id="temp-history-note"></div>
+    </div>
+  </section>
+
+  <!-- ── Power panel ──────────────────────────────────────────────── -->
+  <section class="panel" id="power-panel" aria-labelledby="power-title">
+    <div class="panel-head">
+      <h2 id="power-title">Power <span class="tag">package</span></h2>
+      <span class="last-updated" id="power-updated">waiting for first reading…</span>
+    </div>
+    <div class="banner" id="power-banner" role="status" hidden></div>
+    <div class="panel-body" id="power-body">
+
+      <div class="tile-row">
+        <div class="tile">
+          <span class="tile-value" id="power-w">—</span>
+          <span class="tile-label">package power</span>
+        </div>
+      </div>
+      <div class="bar-label sub">
+        <span>hwmon source</span><span id="power-source">—</span>
+      </div>
+
+      <div class="chart-box">
+        <canvas id="power-chart" aria-label="Package power history chart"></canvas>
+      </div>
+      <div class="chart-note" id="power-history-note"></div>
+    </div>
+  </section>
+
   <!-- ── Inference panel ──────────────────────────────────────────── -->
   <section class="panel" id="inference-panel" aria-labelledby="inference-title">
     <div class="panel-head">

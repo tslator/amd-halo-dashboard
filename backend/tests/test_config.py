@@ -99,3 +99,30 @@ def test_cwd_does_not_move_the_database(tmp_path, monkeypatch):
     """The old default created backend/backend/*.db when run from backend/."""
     monkeypatch.chdir(tmp_path)  # a cwd with no backend/ directory
     assert Settings.from_env(env={}).resolved_db_path == REPO_ROOT / "backend" / "halo-dashboard.db"
+
+
+def test_per_source_interval_overrides():
+    """ahd-27i: HALO_SAMPLE_INTERVAL_<SOURCE>_S overrides one source only."""
+    s = Settings.from_env(env={
+        "HALO_SAMPLE_INTERVAL_S": "1",
+        "HALO_SAMPLE_INTERVAL_MEMORY_S": "2",
+        "HALO_SAMPLE_INTERVAL_INFERENCE_S": "5",
+    })
+    assert s.sample_interval_s == 1.0
+    assert s.interval_for("memory") == 2.0
+    assert s.interval_for("inference") == 5.0
+    assert s.interval_for("cpu") == 1.0  # no override: global default
+    assert Settings.from_env(env={}).source_interval_overrides == {}
+
+
+def test_per_source_interval_rejects_bad_values():
+    with pytest.raises(ValueError, match="HALO_SAMPLE_INTERVAL_MEMORY_S"):
+        Settings.from_env(env={"HALO_SAMPLE_INTERVAL_MEMORY_S": "fast"})
+    with pytest.raises(ValueError, match="positive"):
+        Settings.from_env(env={"HALO_SAMPLE_INTERVAL_MEMORY_S": "0"})
+
+
+def test_inference_interval_floor_rejects_sub_second():
+    """Halogen /health runs a ~1s probe; sub-second polling is a config error."""
+    with pytest.raises(ValueError, match="at least 1"):
+        Settings.from_env(env={"HALO_SAMPLE_INTERVAL_INFERENCE_S": "0.5"})

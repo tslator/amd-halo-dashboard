@@ -24,6 +24,8 @@ from tests.test_api_contract import (
     CPU_DATA,
     INF_DATA,
     MEM_DATA,
+    POWER_DATA,
+    TEMP_DATA,
     FakeCollector,
 )
 from tests.test_openapi_contract import VALIDATOR, stream_event_schema
@@ -38,6 +40,8 @@ def _collectors() -> list[FakeCollector]:
         FakeCollector("memory", "ok", MEM_DATA),
         FakeCollector("inference", "ok", INF_DATA),
         FakeCollector("cpu", "ok", CPU_DATA),
+        FakeCollector("temperature", "ok", TEMP_DATA),
+        FakeCollector("power", "ok", POWER_DATA),
     ]
 
 
@@ -101,7 +105,9 @@ def test_sampler_publishes_one_snapshot_per_tick(tmp_path):
         payload = queue.get_nowait()
         assert payload["tick"] == 1
         assert payload["time"].endswith("Z")
-        assert [env["source"] for env in payload["sources"]] == ["memory", "inference", "cpu"]
+        assert [env["source"] for env in payload["sources"]] == [
+            "memory", "inference", "cpu", "temperature", "power",
+        ]
         assert payload["sources"][0]["data"] == MEM_DATA
 
     asyncio.run(scenario())
@@ -185,10 +191,13 @@ def test_stream_initial_snapshot_arrives_before_any_tick(tmp_path):
         assert client.app.state.sampler.ticks == data["tick"] == 1
         # ...whose payload validates against the pydantic model...
         StreamSnapshot.model_validate(data)
-        # ...and against the text/event-stream schema in docs/openapi.yaml.
+        # ...and against the text/event-stream schema in docs/openapi.yaml,
+        # all five source envelopes included.
         VALIDATOR(STREAM_EVENT_SCHEMA).validate(data)
         # sources is an ordered array in SOURCE_NAMES order (contract).
-        assert [s["source"] for s in data["sources"]] == ["memory", "inference", "cpu"]
+        assert [s["source"] for s in data["sources"]] == [
+            "memory", "inference", "cpu", "temperature", "power",
+        ]
         assert data["sources"][0]["data"] == MEM_DATA
         # the per-source envelope is exactly what the REST route serves.
         assert data["sources"][0] == client.get("/api/v1/memory").json()

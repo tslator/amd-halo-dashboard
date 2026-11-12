@@ -21,6 +21,8 @@ from tests.test_api_contract import (
     CPU_DATA,
     INF_DATA,
     MEM_DATA,
+    POWER_DATA,
+    TEMP_DATA,
     FakeCollector,
     check_envelope,
     make_client,
@@ -82,7 +84,9 @@ def check(path: str, payload: dict) -> None:
 def test_spec_declares_every_endpoint():
     assert set(SPEC["paths"]) == {
         "/api/v1/health", "/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
+        "/api/v1/temp", "/api/v1/power",
         "/api/v1/memory/history", "/api/v1/inference/history", "/api/v1/cpu/history",
+        "/api/v1/temp/history", "/api/v1/power/history",
         "/api/v1/stream",
     }
 
@@ -107,6 +111,16 @@ def test_cpu_snapshot_matches_spec(tmp_path):
         check("/api/v1/cpu", client.get("/api/v1/cpu").json())
 
 
+def test_temp_snapshot_matches_spec(tmp_path):
+    with make_client(tmp_path) as client:
+        check("/api/v1/temp", client.get("/api/v1/temp").json())
+
+
+def test_power_snapshot_matches_spec(tmp_path):
+    with make_client(tmp_path) as client:
+        check("/api/v1/power", client.get("/api/v1/power").json())
+
+
 def test_memory_history_matches_spec(tmp_path):
     store = seed_store(tmp_path)
     with make_client(tmp_path, store=store) as client:
@@ -129,16 +143,38 @@ def test_cpu_history_matches_spec(tmp_path):
         assert body["points"], "seeded store should produce points"
 
 
+def test_temp_history_matches_spec(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/temp/history", params={"window": "6h"}).json()
+        check("/api/v1/temp/history", body)
+        assert body["points"], "seeded store should produce points"
+
+
+def test_power_history_matches_spec(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/power/history", params={"window": "6h"}).json()
+        check("/api/v1/power/history", body)
+        assert body["points"], "seeded store should produce points"
+
+
 def test_degraded_envelopes_still_match_spec(tmp_path):
     """The stale/never-succeeded states are contract states, not exceptions."""
     for mode in ("stale", "never"):
-        with make_client(tmp_path, mem_mode=mode, inf_mode=mode, cpu_mode=mode) as client:
-            for path in ("/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
-                         "/api/v1/health"):
+        with make_client(tmp_path, mem_mode=mode, inf_mode=mode, cpu_mode=mode,
+                         temp_mode=mode, power_mode=mode) as client:
+            for path, source in (
+                ("/api/v1/memory", "memory"),
+                ("/api/v1/inference", "inference"),
+                ("/api/v1/cpu", "cpu"),
+                ("/api/v1/temp", "temperature"),
+                ("/api/v1/power", "power"),
+            ):
                 body = client.get(path).json()
                 check(path, body)
-                if path != "/api/v1/health":
-                    check_envelope(body, path.rsplit("/", 1)[1])
+                check_envelope(body, source)
+            check("/api/v1/health", client.get("/api/v1/health").json())
 
 
 # -- drift detection ----------------------------------------------------------
@@ -172,6 +208,24 @@ def test_spec_rejects_undeclared_cpu_field():
         )
 
 
+def test_spec_rejects_undeclared_temp_field():
+    bad = dict(TEMP_DATA, package_temp_c=70.0)
+    with pytest.raises(jsonschema.ValidationError):
+        VALIDATOR(response_schema("/api/v1/temp")).validate(
+            {"source": "temperature", "ok": True, "stale": False,
+             "timestamp": "2026-11-11T12:00:00Z", "data": bad}
+        )
+
+
+def test_spec_rejects_undeclared_power_field():
+    bad = dict(POWER_DATA, gpu_power_w=50.0)
+    with pytest.raises(jsonschema.ValidationError):
+        VALIDATOR(response_schema("/api/v1/power")).validate(
+            {"source": "power", "ok": True, "stale": False,
+             "timestamp": "2026-11-11T12:00:00Z", "data": bad}
+        )
+
+
 def test_endpoint_rejects_undeclared_field_at_runtime(tmp_path):
     """Same rule enforced by the response model: a stray key is a 500, not a
     silently dropped field (decision 5.4 reserves 500 for backend faults)."""
@@ -197,12 +251,15 @@ def test_response_models_agree_with_spec():
         CpuData,
         InferenceData,
         MemoryData,
+        PowerData,
         SamplerHealth,
         StreamSnapshot,
+        TempData,
     )
 
     for model, path in ((MemoryData, "/api/v1/memory"), (InferenceData, "/api/v1/inference"),
-                        (CpuData, "/api/v1/cpu")):
+                        (CpuData, "/api/v1/cpu"), (TempData, "/api/v1/temp"),
+                        (PowerData, "/api/v1/power")):
         data_schema = response_schema(path)["properties"]["data"]
         if "oneOf" in data_schema:  # data is `oneOf: [<Data>, null]`
             data_schema = next(s for s in data_schema["oneOf"] if s.get("type") == "object")
@@ -218,17 +275,28 @@ def test_response_models_agree_with_spec():
 def test_stream_source_shapes_agree_with_rest():
     """The SSE per-source envelope cannot drift from the REST routes.
 
-    ``StreamSnapshot.sources`` is an ordered array (memory, inference, cpu
-    per SOURCE_NAMES), so each ``oneOf`` member is compared against the
-    matching REST schema *and* the REST response model: a renamed, added
-    or dropped field on any side fails here (ahd-zml.5).
+    ``StreamSnapshot.sources`` is an ordered array (memory, inference, cpu,
+    temperature, power per SOURCE_NAMES), so each ``oneOf`` member is
+    compared against the matching REST schema *and* the REST response
+    model: a renamed, added or dropped field on any side fails here
+    (ahd-zml.5).
     """
-    from halo_dashboard.models import CpuResult, InferenceResult, MemoryResult
+    from halo_dashboard.models import (
+        CpuResult,
+        InferenceResult,
+        MemoryResult,
+        PowerResult,
+        TempResult,
+    )
 
     members = stream_event_schema()["properties"]["sources"]["items"]["oneOf"]
-    rest_paths = ("/api/v1/memory", "/api/v1/inference", "/api/v1/cpu")
+    rest_paths = ("/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
+                  "/api/v1/temp", "/api/v1/power")
     for member, path, model in zip(
-        members, rest_paths, (MemoryResult, InferenceResult, CpuResult), strict=True
+        members,
+        rest_paths,
+        (MemoryResult, InferenceResult, CpuResult, TempResult, PowerResult),
+        strict=True,
     ):
         sse = merge_all_of(resolve(member))
         rest = response_schema(path)

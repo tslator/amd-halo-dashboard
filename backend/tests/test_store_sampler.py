@@ -237,7 +237,8 @@ def test_sampler_survives_store_write_error(tmp_path):
 
 def test_sampler_survives_prune_error(tmp_path):
     store = BrokenStore(fail_prune=True)
-    sampler = Sampler([FakeCollector("memory", MEM)], store, interval_s=0.01)
+    sampler = Sampler([FakeCollector("memory", MEM)], store, interval_s=0.01,
+                      prune_interval_s=0.05)
 
     asyncio.run(_tick_for(sampler, 0.3))
 
@@ -381,19 +382,22 @@ def test_registry_drives_persistence_for_every_source(tmp_path):
     """Adding a source to tables.SOURCES is enough to get history (ahd-2zr.6)."""
     store = HistoryStore(tmp_path / "reg.db")
     for name, spec in SOURCES.items():
-        payload = dict.fromkeys(spec.persisted, 1)
+        # insert() takes collector-payload keys, which may differ from the
+        # column names (temperature/power map through payload_keys).
+        payload = {spec.payload_key(col): 1 for col in spec.persisted}
         store.insert(name, now_epoch(), payload)
         points = store.history(name, "1h")
         assert len(points) == 1
         assert set(points[0]) == {"t", *spec.history}
+        assert all(points[0][col] == 1 for col in spec.history), name
 
 
 def test_slow_tick_is_flagged(tmp_path, caplog):
-    """A tick longer than the interval must be visible, not silently absorbed.
+    """A collection longer than the source's own interval must be visible.
 
-    The loop is serial, so a slow upstream delays the next tick instead of
-    overlapping it; the duty-cycled cadence is the thing worth logging
-    (ahd-2zr.13).
+    The loop is serial, so a slow upstream delays the next sub-tick instead
+    of overlapping it; the duty-cycled cadence is the thing worth logging
+    (ahd-2zr.13, re-scoped per-source by ahd-27i).
     """
 
     class SlowCollector:
@@ -413,3 +417,55 @@ def test_slow_tick_is_flagged(tmp_path, caplog):
     assert sampler.slow_ticks >= 1
     assert sampler.ticks >= 2, "a slow tick must not stop the loop"
     assert "duty-cycled" in caplog.text
+
+
+# -- per-source cadence (ahd-27i) --------------------------------------------
+
+
+class CadenceCollector:
+    """Fake that counts its own collections and declares an interval."""
+
+    def __init__(self, name, interval_s):
+        self.name = name
+        self.interval_s = interval_s
+        self.calls = 0
+
+    async def collect(self):
+        self.calls += 1
+        return {"source": self.name, "ok": True, "stale": False, "error": None,
+                "timestamp": utc_now_iso(), "data": MEM}
+
+
+def test_sampler_schedules_each_source_on_its_own_interval(tmp_path):
+    """A 0.01 s source samples many times while a 0.1 s source lags behind."""
+    fast = CadenceCollector("memory", 0.01)
+    slow = CadenceCollector("inference", 0.1)
+    sampler = Sampler([fast, slow], HistoryStore(tmp_path / "cad.db"),
+                      interval_s=0.1)
+
+    asyncio.run(_tick_for(sampler, 0.35))
+
+    assert fast.calls >= 10, "the fast source must run at its own cadence"
+    assert slow.calls <= 5, "the slow source must not run faster than its interval"
+    assert fast.calls > slow.calls
+    assert max(fast.calls, slow.calls) <= sampler.ticks <= fast.calls + slow.calls
+
+
+def test_coverage_rule_uses_the_per_source_interval(tmp_path):
+    """20 rows in a 60 s bucket: healthy at 5 s cadence, sparse at 1 s.
+
+    The coverage floor must derive from the source's own interval, or a
+    1 s source's buckets are judged against a 12-row expectation and the
+    sparsity rule silently misjudges them (ahd-27i, ahd-2zr.11a).
+    """
+    path = tmp_path / "cov.db"
+    base = (now_epoch() // 60) * 60 - 2 * 3600
+    store = HistoryStore(path, source_intervals={"memory": 1.0})
+    for i in range(20):  # one row per second, all inside one bucket
+        store.insert("memory", base + i, MEM)
+
+    # 1 s cadence: 60 expected, 30 required -> 20 rows are sparse
+    assert store.history("memory", "6h")[0]["used_bytes"] is None
+    # the same rows at the 5 s default: 12 expected, 6 required -> reported
+    relaxed = HistoryStore(path)
+    assert relaxed.history("memory", "6h")[0]["used_bytes"] == 1000

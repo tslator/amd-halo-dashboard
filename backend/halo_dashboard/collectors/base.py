@@ -25,6 +25,9 @@ class Collector(Protocol):
     """Common interface so collectors can be swapped or faked in tests."""
 
     name: str
+    #: seconds between collections of *this* source (ahd-27i); the sampler
+    #: schedules by next-due time, so each collector defines its own cadence
+    interval_s: float
 
     async def collect(self) -> dict[str, Any]:
         """Return the current source result object (never raises)."""
@@ -41,6 +44,8 @@ class LastGoodMixin:
     """
 
     name: str = "unknown"
+    #: default cadence; the app wiring overrides it from Settings (ahd-27i)
+    interval_s: float = 5.0
 
     def __init__(self) -> None:
         self._last_good: dict[str, Any] | None = None

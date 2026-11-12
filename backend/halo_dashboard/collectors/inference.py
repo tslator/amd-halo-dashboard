@@ -7,10 +7,11 @@ match ``InferenceData`` in docs/openapi.yaml exactly.
 Notes from spike 2:
 
 - The throughput gauges (``llamacpp:*_tokens_seconds``) are averages
-  *since the previous scrape*, so the sampler's fixed 5 s interval defines
-  their window (documented in the OpenAPI spec).
+  *since the previous scrape*, so the sampler's inference interval
+  (default 5 s, configurable via ``HALO_SAMPLE_INTERVAL_INFERENCE_S``)
+  defines their window (documented in the OpenAPI spec).
 - ``/health`` runs a ~1 s engine capability probe, so it is polled at the
-  sampler cadence only, never sub-second.
+  sampler cadence only, never sub-second (enforced in config.py).
 - ``kv_cache_total_tokens`` is the KV pool capacity; the live series for
   that is ``halogen:kv_pool_positions`` (``llamacpp:kv_cache_tokens`` is
   the *used* positions — ratio = used / pool, verified against the

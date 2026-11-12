@@ -47,6 +47,8 @@ CPU_DATA = {
     "freq_avg_mhz": 2750.0, "freq_max_mhz": 4100.0, "freq_min_mhz": 1500.0,
     "per_core_pct": [10.0, 41.2, 0.0, 12.5, 8.0, 15.3, 5.5, 7.5],
 }
+TEMP_DATA = {"cpu_temp_c": 45.5, "gpu_temp_c": 61.0, "ssd_temp_c": 39.0}
+POWER_DATA = {"power_w": 75.3, "power_source": "power1_average"}
 
 
 class FakeCollector:
@@ -73,7 +75,7 @@ class FakeCollector:
 
 
 def make_client(tmp_path, mem_mode="ok", inf_mode="ok", cpu_mode="ok",
-                store=None) -> TestClient:
+                temp_mode="ok", power_mode="ok", store=None) -> TestClient:
     store = store or HistoryStore(tmp_path / "test.db")
     app = create_app(
         settings=Settings(db_path=str(tmp_path / "test.db"), sample_interval_s=3600),
@@ -82,6 +84,9 @@ def make_client(tmp_path, mem_mode="ok", inf_mode="ok", cpu_mode="ok",
             FakeCollector("memory", mem_mode, MEM_DATA if mem_mode != "never" else None),
             FakeCollector("inference", inf_mode, INF_DATA if inf_mode != "never" else None),
             FakeCollector("cpu", cpu_mode, CPU_DATA if cpu_mode != "never" else None),
+            FakeCollector("temperature", temp_mode,
+                          TEMP_DATA if temp_mode != "never" else None),
+            FakeCollector("power", power_mode, POWER_DATA if power_mode != "never" else None),
         ],
     )
     return TestClient(app)
@@ -110,7 +115,9 @@ def test_health_ok(tmp_path):
         assert body["sampler"]["ticks"] >= 1
         assert body["sampler"]["errors"] == 0
         assert body["sampler"]["last_tick_age_s"] is not None
-        assert [s["source"] for s in body["sources"]] == ["memory", "inference", "cpu"]
+        assert [s["source"] for s in body["sources"]] == [
+            "memory", "inference", "cpu", "temperature", "power",
+        ]
         for s in body["sources"]:
             assert set(s) == {"source", "ok", "stale", "error", "age_s", "consecutive_failures"}
             assert s["ok"] is True and s["stale"] is False
@@ -200,12 +207,37 @@ def test_cpu_snapshot_shape(tmp_path):
         )
 
 
+def test_temp_snapshot_shape(tmp_path):
+    with make_client(tmp_path) as client:
+        body = client.get("/api/v1/temp").json()
+        check_envelope(body, "temperature")
+        assert body["ok"] is True and body["stale"] is False
+        data = body["data"]
+        assert set(data) == {"cpu_temp_c", "gpu_temp_c", "ssd_temp_c"}
+        for field in ("cpu_temp_c", "gpu_temp_c", "ssd_temp_c"):
+            assert data[field] is None or isinstance(data[field], float), field
+
+
+def test_power_snapshot_shape(tmp_path):
+    with make_client(tmp_path) as client:
+        body = client.get("/api/v1/power").json()
+        check_envelope(body, "power")
+        assert body["ok"] is True and body["stale"] is False
+        data = body["data"]
+        assert set(data) == {"power_w", "power_source"}
+        assert isinstance(data["power_w"], float)
+        assert data["power_source"] in ("power1_average", "power1_input")
+
+
 def test_degraded_serves_last_good_with_http_200(tmp_path):
     """Decision 5.4: degradation lives in the body; HTTP stays 200."""
-    with make_client(tmp_path, mem_mode="stale", inf_mode="stale") as client:
+    with make_client(tmp_path, mem_mode="stale", inf_mode="stale",
+                     temp_mode="stale", power_mode="stale") as client:
         for path, source, data in (
             ("/api/v1/memory", "memory", MEM_DATA),
             ("/api/v1/inference", "inference", INF_DATA),
+            ("/api/v1/temp", "temperature", TEMP_DATA),
+            ("/api/v1/power", "power", POWER_DATA),
         ):
             resp = client.get(path)
             assert resp.status_code == 200
@@ -217,8 +249,10 @@ def test_degraded_serves_last_good_with_http_200(tmp_path):
 
 
 def test_never_succeeded_has_null_data(tmp_path):
-    with make_client(tmp_path, mem_mode="never", inf_mode="never") as client:
-        for path, source in (("/api/v1/memory", "memory"), ("/api/v1/inference", "inference")):
+    with make_client(tmp_path, mem_mode="never", inf_mode="never",
+                     temp_mode="never", power_mode="never") as client:
+        for path, source in (("/api/v1/memory", "memory"), ("/api/v1/inference", "inference"),
+                             ("/api/v1/temp", "temperature"), ("/api/v1/power", "power")):
             resp = client.get(path)
             assert resp.status_code == 200
             body = resp.json()
@@ -250,6 +284,10 @@ def seed_store(tmp_path) -> HistoryStore:
             "total_pct": 10.0 + i, "core_avg_pct": 10.0 + i,
             "core_min_pct": 0.0, "core_max_pct": 40.0 + i,
         })
+        store.insert("temperature", base + i * 5, {
+            "cpu_temp_c": 40.0 + i, "gpu_temp_c": 55.0 + i, "ssd_temp_c": 35.0,
+        })
+        store.insert("power", base + i * 5, {"power_w": 10.0 + i})
     # a few fresh samples inside the last hour
     for i in range(5):
         store.insert("memory", now - i * 5, {"used_bytes": 41_000_000_000,
@@ -260,6 +298,9 @@ def seed_store(tmp_path) -> HistoryStore:
                                                 "in_flight": 0})
         store.insert("cpu", now - i * 5, {"total_pct": 20.0, "core_avg_pct": 20.0,
                                           "core_min_pct": 1.0, "core_max_pct": 55.0})
+        store.insert("temperature", now - i * 5, {"cpu_temp_c": 45.0, "gpu_temp_c": 60.0,
+                                                  "ssd_temp_c": None})
+        store.insert("power", now - i * 5, {"power_w": 30.0})
     return store
 
 
@@ -320,13 +361,49 @@ def test_cpu_history_shape(tmp_path):
                 assert p[field] is None or isinstance(p[field], float), field
 
 
+def test_temp_history_shape(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/temp/history", params={"window": "6h"}).json()
+        check_envelope(body, "temperature")
+        assert body["window"] == "6h"
+        points = body["points"]
+        assert len(points) > 0
+        # chronological (oldest first)
+        assert [p["t"] for p in points] == sorted(p["t"] for p in points)
+        # same seeding as memory: 8 one-minute buckets + 5 fresh + 1 from
+        # the app's first collection
+        assert len(points) == 8 + 5 + 1
+        for p in points:
+            assert set(p) == {"t", "cpu_c", "gpu_c", "ssd_c"}
+            assert p["t"].endswith("Z")
+            for field in ("cpu_c", "gpu_c", "ssd_c"):
+                assert p[field] is None or isinstance(p[field], float), field
+
+
+def test_power_history_shape(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/power/history", params={"window": "6h"}).json()
+        check_envelope(body, "power")
+        assert body["window"] == "6h"
+        points = body["points"]
+        assert len(points) > 0
+        assert [p["t"] for p in points] == sorted(p["t"] for p in points)
+        assert len(points) == 8 + 5 + 1
+        for p in points:
+            assert set(p) == {"t", "package_w"}
+            assert p["package_w"] is None or isinstance(p["package_w"], float)
+
+
 def test_history_window_default_and_all_values(tmp_path):
     store = seed_store(tmp_path)
     with make_client(tmp_path, store=store) as client:
         assert client.get("/api/v1/memory/history").json()["window"] == "1h"
         for window in ("1h", "6h", "24h", "7d"):
             for path in ("/api/v1/memory/history", "/api/v1/inference/history",
-                         "/api/v1/cpu/history"):
+                         "/api/v1/cpu/history", "/api/v1/temp/history",
+                         "/api/v1/power/history"):
                 resp = client.get(path, params={"window": window})
                 assert resp.status_code == 200, (path, window)
                 assert resp.json()["window"] == window
@@ -335,7 +412,8 @@ def test_history_window_default_and_all_values(tmp_path):
 def test_history_bad_window_is_422(tmp_path):
     with make_client(tmp_path) as client:
         for path in ("/api/v1/memory/history", "/api/v1/inference/history",
-                     "/api/v1/cpu/history"):
+                     "/api/v1/cpu/history", "/api/v1/temp/history",
+                     "/api/v1/power/history"):
             assert client.get(path, params={"window": "bad"}).status_code == 422
 
 

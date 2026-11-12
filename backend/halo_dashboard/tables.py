@@ -18,7 +18,7 @@ layer created (ahd-2zr.4).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import Column, Index
@@ -71,6 +71,37 @@ class CpuSample(Sample, table=True):
     core_max_pct: float | None = None
 
 
+class TempSample(Sample, table=True):
+    """Temperature sample (bead ahd-88y.3).
+
+    Column names are the *history* names (``cpu_c``/``gpu_c``/``ssd_c``);
+    the collector payload uses longer snapshot keys, mapped via
+    ``SourceSpec.payload_keys`` below. ``ssd_c`` is nullable by design:
+    the nvme sensor is best-effort.
+    """
+
+    __tablename__ = "temp_sample"
+    __table_args__ = (Index("idx_temp_sample_t", "t"),)
+
+    cpu_c: float | None = None
+    gpu_c: float | None = None
+    ssd_c: float | None = None
+
+
+class PowerSample(Sample, table=True):
+    """Package-power sample (bead ahd-88y.3).
+
+    Only the watts value is persisted; the collector's ``power_source``
+    marker (which hwmon file answered) is a snapshot-only extra, per the
+    CPU precedent.
+    """
+
+    __tablename__ = "power_sample"
+    __table_args__ = (Index("idx_power_sample_t", "t"),)
+
+    package_w: float | None = None
+
+
 class InferenceSample(Sample, table=True):
     """Halogen runtime sample; field names mirror the spike-2 series."""
 
@@ -92,6 +123,11 @@ class SourceSpec:
         subset of the model's columns: ``total_bytes`` is sampled but not
         charted, which used to be invisible duplication.
 
+    ``payload_keys``
+        Column -> collector payload key, for the sources whose payload names
+        differ from their history names (temperature, power — ahd-88y.3).
+        Columns not listed read the payload key of the same name.
+
     Everything else derives from the model: the persisted key set is every
     data column (payload keys absent from the model are ignored, model columns
     absent from the payload are stored NULL), and integer rounding follows the
@@ -101,6 +137,7 @@ class SourceSpec:
     name: str
     model: type[Sample]
     history: tuple[str, ...]
+    payload_keys: dict[str, str] = field(default_factory=dict)
 
     @property
     def table(self) -> str:
@@ -142,9 +179,15 @@ class SourceSpec:
             return None
         return int(round(value)) if column in self.int_columns else float(value)
 
+    def payload_key(self, column: str) -> str:
+        """The collector payload key this column reads from."""
+        return self.payload_keys.get(column, column)
+
     def row_from_payload(self, t: int, payload: dict[str, Any]) -> Sample:
         """Build a row from a collector payload; unknown keys are ignored."""
-        return self.model(t=t, **{name: payload.get(name) for name in self.persisted})
+        return self.model(
+            t=t, **{name: payload.get(self.payload_key(name)) for name in self.persisted}
+        )
 
     def missing_history_columns(self) -> tuple[str, ...]:
         return tuple(name for name in self.history if name not in self.persisted)
@@ -176,6 +219,20 @@ SOURCES: dict[str, SourceSpec] = {
         history=(
             "total_pct", "core_avg_pct", "core_min_pct", "core_max_pct",
         ),
+    ),
+    "temperature": SourceSpec(
+        name="temperature",
+        model=TempSample,
+        history=("cpu_c", "gpu_c", "ssd_c"),
+        payload_keys={
+            "cpu_c": "cpu_temp_c", "gpu_c": "gpu_temp_c", "ssd_c": "ssd_temp_c",
+        },
+    ),
+    "power": SourceSpec(
+        name="power",
+        model=PowerSample,
+        history=("package_w",),
+        payload_keys={"package_w": "power_w"},
     ),
 }
 

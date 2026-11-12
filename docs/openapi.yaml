@@ -14,12 +14,16 @@ info:
       `error` string; HTTP status stays **200** (degradation is expressed in
       the body, not the status code). Only a backend-internal fault yields
       500.
-    - 4.2 — history is sampled every 5 s, retained 7 days; points older
-      than ~1 h are downsampled (per-minute means) server-side.
+    - 4.2 (amended by ahd-27i, 2026-11-12) — history is sampled per source:
+      `HALO_SAMPLE_INTERVAL_S` (default 5 s) is the default cadence and
+      `HALO_SAMPLE_INTERVAL_<SOURCE>_S` overrides one source (memory/CPU
+      commonly at 1–2 s; inference stays at 5 s). Retention 7 days; points
+      older than ~1 h are downsampled (per-minute means) server-side.
     - 5.1/5.2 (amended by ahd-zml, 2026-11-12) — snapshots are pushed
       over `GET /api/v1/stream` (SSE), one combined event per sampler
       tick; history stays polled (30 s + on window change). The REST
-      snapshot routes (`/memory`, `/inference`, `/cpu`) remain
+      snapshot routes (`/memory`, `/inference`, `/cpu`, `/temp`, `/power`)
+      remain
       supported permanently as the automatic fallback path and the
       interface used by tests and monitoring.
     - The backend binds `127.0.0.1:8777`; nginx (`:8082`) proxies `/api/`
@@ -77,7 +81,10 @@ paths:
         Sources (spike 2, `docs/spike-2-halogen-metrics.md`): Halogen
         `GET /health` (model, busy/idle, queue) + `GET /metrics`
         (Prometheus text). Throughput gauges are averages **since the
-        previous scrape** by the backend sampler (5 s interval). When the
+        previous scrape** by the backend sampler, so the window is the
+        inference sampling interval (default 5 s, fixed via
+        `HALO_SAMPLE_INTERVAL_INFERENCE_S`; never sub-second because
+        `/health` runs a ~1 s engine probe). When the
         runtime is unreachable, last good value is served with
         `stale: true`, `ok: false`.
       responses:
@@ -109,6 +116,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CpuResult"
+
+  /api/v1/temp:
+    get:
+      operationId: getTemp
+      summary: Latest temperature snapshot
+      description: |
+        Sources (bead ahd-88y.1): `/sys/class/hwmon` sensors discovered
+        by their `name` file — `k10temp` `temp1_input` (Tctl, CPU package
+        temperature), `amdgpu` `temp1_input` (GPU edge), `nvme`
+        `temp1_input` (SSD Composite temperature). All values are degC
+        floats. `ssd_temp_c` is best-effort (null when the sensor is
+        absent) and never degrades the source; the source is defined by
+        the two primary sensors, so last good value is served with
+        `stale: true`, `ok: false` only when both k10temp and amdgpu are
+        missing or unreadable.
+      responses:
+        "200":
+          description: Temperature snapshot (possibly stale/degraded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TempResult"
+
+  /api/v1/power:
+    get:
+      operationId: getPower
+      summary: Latest package-power snapshot
+      description: |
+        Source (bead ahd-88y.2): `/sys/class/hwmon/<amdgpu>/power1_average`
+        (label PPT — SoC package power on Strix Halo), microwatts
+        converted to watts. `power1_input` (instantaneous) is the
+        fallback when the average file is absent; `power_source` names
+        the file that answered and is a snapshot-only diagnostic, never
+        persisted. The RAPL powercap interface (`energy_uj`) is
+        root-only and out of scope. Only a missing or unreadable hwmon
+        power file serves last good value with `stale: true`, `ok: false`.
+      responses:
+        "200":
+          description: Power snapshot (possibly stale/degraded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PowerResult"
 
   /api/v1/memory/history:
     get:
@@ -158,16 +208,50 @@ paths:
         "422":
           description: Invalid `window` value.
 
+  /api/v1/temp/history:
+    get:
+      operationId: getTempHistory
+      summary: Temperature history over a bounded window
+      parameters:
+        - $ref: "#/components/schemas/WindowParam"
+      responses:
+        "200":
+          description: Downsampled temperature history points (newest last).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TempHistoryResult"
+        "422":
+          description: Invalid `window` value.
+
+  /api/v1/power/history:
+    get:
+      operationId: getPowerHistory
+      summary: Package-power history over a bounded window
+      parameters:
+        - $ref: "#/components/schemas/WindowParam"
+      responses:
+        "200":
+          description: Downsampled power history points (newest last).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PowerHistoryResult"
+        "422":
+          description: Invalid `window` value.
+
   /api/v1/stream:
     get:
       operationId: streamSnapshots
       summary: SSE snapshot stream (server-push, one event per sampler tick)
       description: |
         Server-sent events (decision 5.1 as amended by ahd-zml,
-        2026-11-12). One `snapshot` event per sampler tick (~5 s,
-        decision 4.2) carries all three source envelopes verbatim, so
-        panels stay mutually consistent and the 5.4 error contract
-        carries over unchanged.
+        2026-11-12). One `snapshot` event per sampler sub-tick carries all
+        five source envelopes verbatim, so the 5.4 error contract carries
+        over unchanged. Since ahd-27i sources sample on their own cadence
+        (memory/CPU commonly 1–2 s, inference 5 s), the stream follows the
+        fastest source and envelopes within one event may differ in
+        freshness — each carries its own `timestamp`.
 
         Wire format (`text/event-stream`):
 
@@ -227,7 +311,7 @@ components:
       properties:
         source:
           type: string
-          enum: [memory, inference, cpu]
+          enum: [memory, inference, cpu, temperature, power]
         ok:
           type: boolean
         stale:
@@ -348,7 +432,8 @@ components:
           type: ["number", "null"]
           description: >
             llamacpp:prompt_tokens_seconds — average since the previous
-            backend scrape (~5 s window).
+            backend scrape (the inference sampling interval, 5 s by
+            default).
         generated_tokens_per_s:
           type: ["number", "null"]
           description: >
@@ -434,6 +519,45 @@ components:
           items:
             type: number
 
+    TempData:
+      type: object
+      description: >
+        Temperature snapshot in degC (hwmon sensors, see /api/v1/temp).
+        Nulls are valid states, not errors: `gpu_temp_c` is null on a
+        host without amdgpu, `ssd_temp_c` whenever the nvme sensor is
+        absent.
+      additionalProperties: false
+      properties:
+        cpu_temp_c:
+          type: ["number", "null"]
+          description: k10temp Tctl — CPU package temperature (degC).
+        gpu_temp_c:
+          type: ["number", "null"]
+          description: amdgpu temp1_input — GPU edge temperature (degC).
+        ssd_temp_c:
+          type: ["number", "null"]
+          description: >
+            nvme Composite temperature (degC). Best-effort: null when the
+            sensor is absent, never degrades the source.
+
+    PowerData:
+      type: object
+      description: >
+        Package-power snapshot in watts (amdgpu hwmon PPT, see
+        /api/v1/power).
+      additionalProperties: false
+      properties:
+        power_w:
+          type: ["number", "null"]
+          description: >
+            SoC package power (W), converted from hwmon microwatts.
+        power_source:
+          type: ["string", "null"]
+          description: >
+            hwmon file that answered (`power1_average` normally,
+            `power1_input` as fallback). Snapshot-only diagnostic, never
+            persisted.
+
     MemoryResult:
       allOf:
         - $ref: "#/components/schemas/SourceStatus"
@@ -465,6 +589,32 @@ components:
             data:
               oneOf:
                 - $ref: "#/components/schemas/CpuData"
+                - type: "null"
+              description: >
+                Null only if the collector has *never* succeeded; otherwise
+                the last good value (with stale:true on failure).
+
+    TempResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - $ref: "#/components/schemas/TempData"
+                - type: "null"
+              description: >
+                Null only if the collector has *never* succeeded; otherwise
+                the last good value (with stale:true on failure).
+
+    PowerResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - $ref: "#/components/schemas/PowerData"
                 - type: "null"
               description: >
                 Null only if the collector has *never* succeeded; otherwise
@@ -525,6 +675,32 @@ components:
         core_max_pct:
           type: ["number", "null"]
 
+    TempHistoryPoint:
+      type: object
+      additionalProperties: false
+      required: [t]
+      properties:
+        t:
+          type: string
+          format: date-time
+        cpu_c:
+          type: ["number", "null"]
+        gpu_c:
+          type: ["number", "null"]
+        ssd_c:
+          type: ["number", "null"]
+
+    PowerHistoryPoint:
+      type: object
+      additionalProperties: false
+      required: [t]
+      properties:
+        t:
+          type: string
+          format: date-time
+        package_w:
+          type: ["number", "null"]
+
     MemoryHistoryResult:
       allOf:
         - $ref: "#/components/schemas/SourceStatus"
@@ -576,6 +752,40 @@ components:
               items:
                 $ref: "#/components/schemas/CpuHistoryPoint"
 
+    TempHistoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          required: [window, points]
+          properties:
+            source:
+              const: temperature
+            window:
+              type: string
+              enum: [1h, 6h, 24h, 7d]
+            points:
+              type: array
+              description: Chronological (oldest first).
+              items:
+                $ref: "#/components/schemas/TempHistoryPoint"
+
+    PowerHistoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          required: [window, points]
+          properties:
+            source:
+              const: power
+            window:
+              type: string
+              enum: [1h, 6h, 24h, 7d]
+            points:
+              type: array
+              description: Chronological (oldest first).
+              items:
+                $ref: "#/components/schemas/PowerHistoryPoint"
+
     StreamSnapshot:
       type: object
       description: >
@@ -604,6 +814,8 @@ components:
               - $ref: "#/components/schemas/MemoryResult"
               - $ref: "#/components/schemas/InferenceResult"
               - $ref: "#/components/schemas/CpuResult"
+              - $ref: "#/components/schemas/TempResult"
+              - $ref: "#/components/schemas/PowerResult"
 
     HealthResponse:
       type: object
@@ -651,7 +863,7 @@ components:
             properties:
               source:
                 type: string
-                enum: [memory, inference, cpu]
+                enum: [memory, inference, cpu, temperature, power]
               ok:
                 type: boolean
               stale:

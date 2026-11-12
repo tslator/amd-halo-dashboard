@@ -6,7 +6,9 @@ disabled, so a collector key typo silently became an API change and the
 hand-written contract tests could drift from the YAML in the other
 direction while staying green.
 
-These models mirror the YAML component-for-component. The data payloads
+These models mirror the YAML component-for-component (the temperature and
+power shapes are ahead of the YAML here: docs/openapi.yaml gains them in
+bead ahd-88y.4). The data payloads
 use ``extra="forbid"`` on purpose: an unexpected key is a backend bug, and
 failing loudly (500, logged) is better than FastAPI silently dropping the
 field — decision 5.4 reserves 500 for exactly this class of fault.
@@ -166,6 +168,66 @@ class CpuHistoryResult(SourceStatus):
     points: list[CpuHistoryPoint]
 
 
+# -- temperature --------------------------------------------------------------
+
+
+class TempData(_StrictPayload):
+    """Temperature snapshot, degC floats (collector payload keys).
+
+    Nulls are valid states, not errors: ``gpu_temp_c`` is null on a host
+    without amdgpu, ``ssd_temp_c`` whenever the nvme sensor is absent.
+    """
+
+    cpu_temp_c: float | None = None
+    gpu_temp_c: float | None = None
+    ssd_temp_c: float | None = None
+
+
+class TempResult(SourceStatus):
+    data: TempData | None = None
+
+
+class TempHistoryPoint(_StrictPayload):
+    t: str
+    cpu_c: float | None = None
+    gpu_c: float | None = None
+    ssd_c: float | None = None
+
+
+class TempHistoryResult(SourceStatus):
+    window: str
+    points: list[TempHistoryPoint]
+
+
+# -- power --------------------------------------------------------------------
+
+
+class PowerData(_StrictPayload):
+    """Package-power snapshot (watts).
+
+    ``power_source`` names the hwmon file that answered
+    (``power1_average`` normally, ``power1_input`` as fallback); it is a
+    snapshot-only diagnostic and never persisted (ahd-88y.3).
+    """
+
+    power_w: float | None = None
+    power_source: str | None = None
+
+
+class PowerResult(SourceStatus):
+    data: PowerData | None = None
+
+
+class PowerHistoryPoint(_StrictPayload):
+    t: str
+    package_w: float | None = None
+
+
+class PowerHistoryResult(SourceStatus):
+    window: str
+    points: list[PowerHistoryPoint]
+
+
 # -- health -----------------------------------------------------------------
 
 
@@ -211,4 +273,4 @@ class StreamSnapshot(BaseModel):
 
     tick: int
     time: str
-    sources: list[MemoryResult | InferenceResult | CpuResult]
+    sources: list[MemoryResult | InferenceResult | CpuResult | TempResult | PowerResult]

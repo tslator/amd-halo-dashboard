@@ -107,6 +107,12 @@ class HistoryPolicy:
         return now - seconds, now - self.downsample_after_s
 
     def expected_rows_per_bucket(self, sample_interval_s: float) -> int:
+        """Rows a full bucket holds at ``sample_interval_s``.
+
+        Callers must pass the *source's own* cadence (ahd-27i): with mixed
+        intervals a 1 s source expects 60 rows per 60 s bucket, and feeding
+        the wrong interval silently misjudges sparsity (ahd-2zr.11a).
+        """
         return max(1, round(self.bucket_s / max(sample_interval_s, 1e-6)))
 
     def min_rows_per_bucket(self, sample_interval_s: float) -> int:

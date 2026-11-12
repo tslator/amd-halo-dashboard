@@ -58,6 +58,12 @@ const fmtPct = (n, digits = 1) =>
 /** DRAM bandwidth counter (MB/s, decimal — matches the SMU unit). */
 const fmtMBs = (n) => (n == null || !Number.isFinite(n) ? '—' : `${fmtNum(n, 0)} MB/s`);
 
+/** Temperature in degC (hwmon convention, ahd-88y). */
+const fmtDegC = (n) => (n == null || !Number.isFinite(n) ? '—' : `${fmtNum(n, 1)} °C`);
+
+/** Power in watts (decimal W, ahd-88y). */
+const fmtW = (n) => (n == null || !Number.isFinite(n) ? '—' : `${fmtNum(n, 1)} W`);
+
 /** Local wall-clock HH:MM:SS from an ISO-8601 UTC timestamp. */
 function fmtLocalTime(iso) {
   const d = new Date(iso);
@@ -109,6 +115,17 @@ const panels = {
     render: () => renderCpuData(),
     historyNote: $('cpu-history-note'),
   },
+  temperature: {
+    panel: $('temp-panel'), banner: $('temp-banner'), updated: $('temp-updated'),
+    render: () => renderTempData(),
+    historyNote: $('temp-history-note'),
+    route: 'temp', // REST path segment differs from the source name (ahd-88y.5)
+  },
+  power: {
+    panel: $('power-panel'), banner: $('power-banner'), updated: $('power-updated'),
+    render: () => renderPowerData(),
+    historyNote: $('power-history-note'),
+  },
   inference: {
     panel: $('inference-panel'), banner: $('inference-banner'), updated: $('inference-updated'),
     render: () => renderInferenceData(),
@@ -116,13 +133,16 @@ const panels = {
   },
 };
 
+/** REST path segment for a source name (only `temperature` differs). */
+const routeOf = (name) => panels[name].route ?? name;
+
 // Last raw payloads, kept so panels can re-render without refetching.
-const latest = { memory: null, cpu: null, inference: null };
+const latest = { memory: null, cpu: null, temperature: null, power: null, inference: null };
 
 // Per-source degraded flag (ok=false stale, or the API is unreachable).
 // Panels that show a *state* rather than a measurement must not present a
 // last-good value as current (ahd-3rg).
-const degraded = { memory: false, cpu: false, inference: false };
+const degraded = { memory: false, cpu: false, temperature: false, power: false, inference: false };
 
 function setBanner(p, kind, text) {
   if (kind === 'ok') {
@@ -165,7 +185,7 @@ function applySnapshot(name, result) {
 
 async function loadSnapshot(name) {
   try {
-    applySnapshot(name, await fetchJSON(`/${name}`));
+    applySnapshot(name, await fetchJSON(`/${routeOf(name)}`));
   } catch {
     applySnapshot(name, null); // keep last rendered values, dim the panel
   }
@@ -187,7 +207,7 @@ function applyHistory(name, result) {
 
 async function loadHistory(name) {
   try {
-    applyHistory(name, await fetchJSON(`/${name}/history?window=${currentWindow}`));
+    applyHistory(name, await fetchJSON(`/${routeOf(name)}/history?window=${currentWindow}`));
   } catch {
     applyHistory(name, null);
   }
@@ -205,6 +225,8 @@ function initWindowSelector() {
     for (const b of sel.querySelectorAll('button')) b.classList.toggle('active', b === btn);
     loadHistory('memory');
     loadHistory('cpu');
+    loadHistory('temperature');
+    loadHistory('power');
     loadHistory('inference');
   });
 }
@@ -245,6 +267,8 @@ function baseOptions(scales, tooltipLabel) {
 
 let memChart = null;
 let cpuChart = null;
+let tempChart = null;
+let powerChart = null;
 let infChart = null;
 
 function initCharts() {
@@ -295,6 +319,44 @@ function initCharts() {
     ),
   });
 
+  tempChart = new Chart($('temp-chart'), {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [
+        { label: 'CPU (Tctl)', data: [], ...lineStyle('#e05d6f') },
+        { label: 'GPU (edge)', data: [], ...lineStyle('#4da3ff') },
+        // SSD is best-effort hardware: hidden until the window has data
+        // (an all-null series would only add an empty legend entry).
+        { label: 'SSD', data: [], ...lineStyle('#3fb97f'), borderDash: [4, 3], hidden: true },
+      ],
+    },
+    options: baseOptions(
+      {
+        y: { title: { display: true, text: '°C' }, ticks: { callback: (v) => `${v}°` } },
+      },
+      (ctx) => `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y, 1)} °C`,
+    ),
+  });
+
+  powerChart = new Chart($('power-chart'), {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [
+        { label: 'Package', data: [], ...lineStyle('#e0a63d'), fill: true,
+          backgroundColor: 'rgba(224, 166, 61, 0.12)' },
+      ],
+    },
+    options: baseOptions(
+      {
+        y: { beginAtZero: true, title: { display: true, text: 'W' },
+          ticks: { callback: (v) => `${v} W` } },
+      },
+      (ctx) => `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y, 1)} W`,
+    ),
+  });
+
   infChart = new Chart($('inf-chart'), {
     type: 'line',
     data: {
@@ -322,7 +384,8 @@ function initCharts() {
 }
 
 function updateHistoryChart(name, result) {
-  const chart = { memory: memChart, cpu: cpuChart, inference: infChart }[name];
+  const chart = { memory: memChart, cpu: cpuChart, temperature: tempChart,
+    power: powerChart, inference: infChart }[name];
   const pts = result.points;
   chart.data.labels = pts.map((pt) => chartLabel(pt.t, result.window));
   if (name === 'memory') {
@@ -336,6 +399,17 @@ function updateHistoryChart(name, result) {
     chart.data.datasets[1].data = pts.map((pt) => pt.core_min_pct ?? null);
     chart.data.datasets[2].data = pts.map((pt) => pt.core_avg_pct ?? null);
     chart.data.datasets[3].data = pts.map((pt) => pt.total_pct ?? null);
+  } else if (name === 'temperature') {
+    chart.data.datasets[0].data = pts.map((pt) => pt.cpu_c ?? null);
+    chart.data.datasets[1].data = pts.map((pt) => pt.gpu_c ?? null);
+    const ssd = pts.map((pt) => pt.ssd_c ?? null);
+    chart.data.datasets[2].data = ssd;
+    // SSD line only when present in this window (ahd-88y.5): the sensor is
+    // best-effort, so an all-null series stays hidden rather than an empty
+    // legend entry.
+    chart.data.datasets[2].hidden = !ssd.some((v) => v != null);
+  } else if (name === 'power') {
+    chart.data.datasets[0].data = pts.map((pt) => pt.package_w ?? null);
   } else {
     chart.data.datasets[0].data = pts.map((pt) => pt.prompt_tokens_per_s ?? null);
     chart.data.datasets[1].data = pts.map((pt) => pt.generated_tokens_per_s ?? null);
@@ -457,6 +531,26 @@ function renderCpuData() {
   });
 }
 
+// Temperature panel (bead ahd-88y.5): CPU (Tctl) / GPU (edge) / SSD tiles.
+// Nulls are valid states per the contract (sensor absent), rendered as
+// em-dashes; the STALE/OFFLINE state machine is shared via applySnapshot.
+function renderTempData() {
+  const d = latest.temperature;
+  if (!d) return;
+  $('temp-cpu').textContent = fmtDegC(d.cpu_temp_c);
+  $('temp-gpu').textContent = fmtDegC(d.gpu_temp_c);
+  $('temp-ssd').textContent = fmtDegC(d.ssd_temp_c);
+}
+
+// Power panel (bead ahd-88y.5): package-W tile plus the hwmon file that
+// answered (snapshot-only diagnostic per the contract).
+function renderPowerData() {
+  const d = latest.power;
+  if (!d) return;
+  $('power-w').textContent = fmtW(d.power_w);
+  $('power-source').textContent = d.power_source ?? '—';
+}
+
 // Inference panel (bead ahd-9a7): status tile, throughput tiles, KV cache.
 function renderInferenceData() {
   const d = latest.inference;
@@ -506,7 +600,10 @@ let pollingEnabled = false;
 
 async function snapshotLoop() {
   if (!pollingEnabled) return;
-  await Promise.allSettled([loadSnapshot('memory'), loadSnapshot('cpu'), loadSnapshot('inference')]);
+  await Promise.allSettled([
+    loadSnapshot('memory'), loadSnapshot('cpu'), loadSnapshot('temperature'),
+    loadSnapshot('power'), loadSnapshot('inference'),
+  ]);
   if (pollingEnabled) setTimeout(snapshotLoop, SNAPSHOT_MS);
 }
 
@@ -521,7 +618,10 @@ function stopSnapshotPolling() {
 }
 
 async function historyLoop() {
-  await Promise.allSettled([loadHistory('memory'), loadHistory('cpu'), loadHistory('inference')]);
+  await Promise.allSettled([
+    loadHistory('memory'), loadHistory('cpu'), loadHistory('temperature'),
+    loadHistory('power'), loadHistory('inference'),
+  ]);
   setTimeout(historyLoop, HISTORY_MS);
 }
 
@@ -537,7 +637,7 @@ const SAMPLE_INTERVAL_MS = 5000;                    // sampler tick (decision 4.
 const STREAM_STALE_MS = Math.max(3 * SAMPLE_INTERVAL_MS, 10000);
 const STREAM_MAX_ERRORS = 3;   // consecutive errors with no event -> polling fallback
 const STREAM_RETRY_MS = 60000; // while on fallback, retry the stream at this cadence
-const SOURCE_NAMES = ['memory', 'cpu', 'inference'];
+const SOURCE_NAMES = ['memory', 'cpu', 'temperature', 'power', 'inference'];
 
 const transportEl = $('transport');
 function setTransport(mode) {
