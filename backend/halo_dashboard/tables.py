@@ -102,6 +102,24 @@ class PowerSample(Sample, table=True):
     package_w: float | None = None
 
 
+class DiskSample(Sample, table=True):
+    """Disk I/O sample (bead ahd-zn1.2).
+
+    Only the charted rates are persisted; the inventory part of the
+    collector payload (``disks`` and the snapshot-only diagnostics
+    ``inflight``/``await_*_ms``) is snapshot-only, per the power precedent.
+    """
+
+    __tablename__ = "disk_sample"
+    __table_args__ = (Index("idx_disk_sample_t", "t"),)
+
+    read_bytes_per_s: float | None = None
+    write_bytes_per_s: float | None = None
+    util_pct: float | None = None
+    read_iops: float | None = None
+    write_iops: float | None = None
+
+
 class InferenceSample(Sample, table=True):
     """Halogen runtime sample; field names mirror the spike-2 series."""
 
@@ -233,6 +251,11 @@ SOURCES: dict[str, SourceSpec] = {
         model=PowerSample,
         history=("package_w",),
         payload_keys={"package_w": "power_w"},
+    ),
+    "disk": SourceSpec(
+        name="disk",
+        model=DiskSample,
+        history=("read_bytes_per_s", "write_bytes_per_s", "util_pct"),
     ),
 }
 

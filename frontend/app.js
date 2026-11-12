@@ -126,6 +126,11 @@ const panels = {
     render: () => renderPowerData(),
     historyNote: $('power-history-note'),
   },
+  disk: {
+    panel: $('disk-panel'), banner: $('disk-banner'), updated: $('disk-updated'),
+    render: () => renderDiskData(),
+    historyNote: $('disk-history-note'),
+  },
   inference: {
     panel: $('inference-panel'), banner: $('inference-banner'), updated: $('inference-updated'),
     render: () => renderInferenceData(),
@@ -137,12 +142,16 @@ const panels = {
 const routeOf = (name) => panels[name].route ?? name;
 
 // Last raw payloads, kept so panels can re-render without refetching.
-const latest = { memory: null, cpu: null, temperature: null, power: null, inference: null };
+const latest = {
+  memory: null, cpu: null, temperature: null, power: null, disk: null, inference: null,
+};
 
 // Per-source degraded flag (ok=false stale, or the API is unreachable).
 // Panels that show a *state* rather than a measurement must not present a
 // last-good value as current (ahd-3rg).
-const degraded = { memory: false, cpu: false, temperature: false, power: false, inference: false };
+const degraded = {
+  memory: false, cpu: false, temperature: false, power: false, disk: false, inference: false,
+};
 
 function setBanner(p, kind, text) {
   if (kind === 'ok') {
@@ -227,6 +236,7 @@ function initWindowSelector() {
     loadHistory('cpu');
     loadHistory('temperature');
     loadHistory('power');
+    loadHistory('disk');
     loadHistory('inference');
   });
 }
@@ -269,6 +279,7 @@ let memChart = null;
 let cpuChart = null;
 let tempChart = null;
 let powerChart = null;
+let diskChart = null;
 let infChart = null;
 
 function initCharts() {
@@ -357,6 +368,35 @@ function initCharts() {
     ),
   });
 
+  diskChart = new Chart($('disk-chart'), {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [
+        { label: 'Read', data: [], ...lineStyle('#4da3ff'), fill: true,
+          backgroundColor: 'rgba(77, 163, 255, 0.12)' },
+        { label: 'Write', data: [], ...lineStyle('#3fb97f'), fill: true,
+          backgroundColor: 'rgba(63, 185, 127, 0.12)' },
+        // Utilisation is a time-share percentage, not a rate: right axis.
+        { label: 'Util', data: [], yAxisID: 'y1', ...lineStyle('#e0a63d'), borderDash: [4, 3] },
+      ],
+    },
+    options: baseOptions(
+      {
+        y: { beginAtZero: true, title: { display: true, text: 'MB/s' },
+          ticks: { callback: (v) => `${v} MB/s` } },
+        y1: {
+          beginAtZero: true, min: 0, max: 100, position: 'right',
+          grid: { drawOnChartArea: false },
+          ticks: { callback: (v) => `${v}%` },
+        },
+      },
+      (ctx) => (ctx.dataset.yAxisID === 'y1'
+        ? `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y, 1)} %`
+        : `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y, 1)} MB/s`),
+    ),
+  });
+
   infChart = new Chart($('inf-chart'), {
     type: 'line',
     data: {
@@ -385,7 +425,7 @@ function initCharts() {
 
 function updateHistoryChart(name, result) {
   const chart = { memory: memChart, cpu: cpuChart, temperature: tempChart,
-    power: powerChart, inference: infChart }[name];
+    power: powerChart, disk: diskChart, inference: infChart }[name];
   const pts = result.points;
   chart.data.labels = pts.map((pt) => chartLabel(pt.t, result.window));
   if (name === 'memory') {
@@ -410,6 +450,13 @@ function updateHistoryChart(name, result) {
     chart.data.datasets[2].hidden = !ssd.some((v) => v != null);
   } else if (name === 'power') {
     chart.data.datasets[0].data = pts.map((pt) => pt.package_w ?? null);
+  } else if (name === 'disk') {
+    // History stores raw bytes/s (decision 5.3); the chart axis is decimal MB/s.
+    chart.data.datasets[0].data = pts.map((pt) =>
+      (pt.read_bytes_per_s == null ? null : pt.read_bytes_per_s / 1e6));
+    chart.data.datasets[1].data = pts.map((pt) =>
+      (pt.write_bytes_per_s == null ? null : pt.write_bytes_per_s / 1e6));
+    chart.data.datasets[2].data = pts.map((pt) => pt.util_pct ?? null);
   } else {
     chart.data.datasets[0].data = pts.map((pt) => pt.prompt_tokens_per_s ?? null);
     chart.data.datasets[1].data = pts.map((pt) => pt.generated_tokens_per_s ?? null);
@@ -551,6 +598,130 @@ function renderPowerData() {
   $('power-source').textContent = d.power_source ?? '—';
 }
 
+// Disk panel (bead ahd-zn1.4): partition graphic + I/O tiles.
+//
+// The graphic is one horizontal bar per physical disk, bar width scaled to
+// the largest disk; each partition is absolutely positioned by
+// start/size_bytes, so the x-axis is real disk space and unallocated gaps
+// stay visible as plain background. The DOM is rebuilt only when the device
+// set changes (same guard as the CPU core strip), then fills/labels update
+// in place — a 3 s tick must not churn the tooltips.
+let diskSig = null;
+const diskHeads = new Map(); // disk device -> { model, size, badge }
+const diskParts = new Map(); // partition device -> { seg, fill, label }
+
+const diskSignature = (d) => (d.disks ?? [])
+  .map((dk) => `${dk.device}:${(dk.partitions ?? []).map((p) => p.device).join(',')}`)
+  .join('|');
+
+const diskUsedPct = (p) => (Number.isFinite(p.total_bytes) && p.total_bytes > 0
+  && Number.isFinite(p.used_bytes))
+  ? (p.used_bytes / p.total_bytes) * 100 : null;
+
+function diskPartTitle(p) {
+  const bits = [p.device];
+  if (p.fstype) bits.push(p.fstype);
+  if (Number.isFinite(p.total_bytes) && Number.isFinite(p.used_bytes)) {
+    bits.push(`${fmtBytes(p.used_bytes)} / ${fmtBytes(p.total_bytes)}`);
+  }
+  if (Number.isFinite(p.inodes_total) && Number.isFinite(p.inodes_used)) {
+    bits.push(`inodes ${fmtInt(p.inodes_used)} / ${fmtInt(p.inodes_total)}`);
+  }
+  return bits.join(' · ');
+}
+
+function buildDiskGraphic(d) {
+  const graphic = $('disk-graphic');
+  graphic.textContent = ''; // DOM semantics: clears children
+  diskHeads.clear();
+  diskParts.clear();
+  const disks = d.disks ?? [];
+  const max = Math.max(1, ...disks.map((dk) =>
+    (Number.isFinite(dk.size_bytes) ? dk.size_bytes : 0)));
+  for (const disk of disks) {
+    const row = document.createElement('div');
+    row.className = 'disk-row';
+    const head = document.createElement('div');
+    head.className = 'disk-head';
+    const headRefs = {};
+    for (const key of ['model', 'size', 'badge']) {
+      const span = document.createElement('span');
+      span.className = `disk-${key}`;
+      head.appendChild(span);
+      headRefs[key] = span;
+    }
+    row.appendChild(head);
+
+    const bar = document.createElement('div');
+    bar.className = 'disk-bar';
+    bar.style.width = Number.isFinite(disk.size_bytes) && disk.size_bytes > 0
+      ? `${((disk.size_bytes / max) * 100).toFixed(2)}%` : '100%';
+    for (const p of disk.partitions ?? []) {
+      const fits = Number.isFinite(p.start_bytes) && Number.isFinite(p.size_bytes)
+        && Number.isFinite(disk.size_bytes) && disk.size_bytes > 0;
+      if (!fits) continue; // unplaceable geometry: skip the segment, keep the tile
+      const seg = document.createElement('div');
+      seg.className = 'disk-part';
+      seg.style.left = `${((p.start_bytes / disk.size_bytes) * 100).toFixed(2)}%`;
+      seg.style.width = `${((p.size_bytes / disk.size_bytes) * 100).toFixed(2)}%`;
+      const fill = document.createElement('div');
+      fill.className = 'disk-part-fill';
+      const label = document.createElement('span');
+      label.className = 'disk-part-label';
+      seg.appendChild(fill);
+      seg.appendChild(label);
+      bar.appendChild(seg);
+      diskParts.set(p.device, { seg, fill, label });
+    }
+    row.appendChild(bar);
+    graphic.appendChild(row);
+    diskHeads.set(disk.device, headRefs);
+  }
+}
+
+function renderDiskData() {
+  const d = latest.disk;
+  if (!d) return;
+
+  const sig = diskSignature(d);
+  if (sig !== diskSig) {
+    diskSig = sig;
+    buildDiskGraphic(d);
+  }
+  for (const disk of d.disks ?? []) {
+    const head = diskHeads.get(disk.device);
+    if (head) {
+      head.model.textContent = disk.model || disk.device;
+      head.size.textContent = fmtBytes(disk.size_bytes);
+      head.badge.textContent = disk.rotational ? 'HDD' : 'SSD';
+      head.badge.classList.toggle('hdd', Boolean(disk.rotational));
+    }
+    for (const p of disk.partitions ?? []) {
+      const ref = diskParts.get(p.device);
+      if (!ref) continue;
+      const pct = diskUsedPct(p);
+      ref.fill.style.width = pct == null ? '0%' : `${Math.min(100, pct).toFixed(1)}%`;
+      ref.fill.classList.toggle('warn', pct != null && pct >= 70 && pct < 85);
+      ref.fill.classList.toggle('bad', pct != null && pct >= 85);
+      const mp = Array.isArray(p.mountpoints) && p.mountpoints.length
+        ? p.mountpoints[0] : p.device;
+      ref.label.textContent = pct == null ? mp : `${mp} ${pct.toFixed(0)}%`;
+      ref.seg.title = diskPartTitle(p);
+    }
+  }
+
+  // I/O tiles: nulls are the collector warm-up state (first poll), em-dash.
+  $('disk-read').textContent = d.read_bytes_per_s == null
+    ? '—' : fmtMBs(d.read_bytes_per_s / 1e6);
+  $('disk-write').textContent = d.write_bytes_per_s == null
+    ? '—' : fmtMBs(d.write_bytes_per_s / 1e6);
+  $('disk-iops').textContent = d.read_iops == null && d.write_iops == null
+    ? '—' : `${fmtNum(d.read_iops, 0)} / ${fmtNum(d.write_iops, 0)}`;
+  $('disk-util').textContent = fmtPct(d.util_pct);
+  $('disk-await').textContent = d.await_read_ms == null && d.await_write_ms == null
+    ? '—' : `${fmtNum(d.await_read_ms, 1)} / ${fmtNum(d.await_write_ms, 1)} ms`;
+}
+
 // Inference panel (bead ahd-9a7): status tile, throughput tiles, KV cache.
 function renderInferenceData() {
   const d = latest.inference;
@@ -602,7 +773,7 @@ async function snapshotLoop() {
   if (!pollingEnabled) return;
   await Promise.allSettled([
     loadSnapshot('memory'), loadSnapshot('cpu'), loadSnapshot('temperature'),
-    loadSnapshot('power'), loadSnapshot('inference'),
+    loadSnapshot('power'), loadSnapshot('disk'), loadSnapshot('inference'),
   ]);
   if (pollingEnabled) setTimeout(snapshotLoop, SNAPSHOT_MS);
 }
@@ -620,7 +791,7 @@ function stopSnapshotPolling() {
 async function historyLoop() {
   await Promise.allSettled([
     loadHistory('memory'), loadHistory('cpu'), loadHistory('temperature'),
-    loadHistory('power'), loadHistory('inference'),
+    loadHistory('power'), loadHistory('disk'), loadHistory('inference'),
   ]);
   setTimeout(historyLoop, HISTORY_MS);
 }
@@ -637,7 +808,7 @@ const SAMPLE_INTERVAL_MS = 5000;                    // sampler tick (decision 4.
 const STREAM_STALE_MS = Math.max(3 * SAMPLE_INTERVAL_MS, 10000);
 const STREAM_MAX_ERRORS = 3;   // consecutive errors with no event -> polling fallback
 const STREAM_RETRY_MS = 60000; // while on fallback, retry the stream at this cadence
-const SOURCE_NAMES = ['memory', 'cpu', 'temperature', 'power', 'inference'];
+const SOURCE_NAMES = ['memory', 'cpu', 'temperature', 'power', 'disk', 'inference'];
 
 const transportEl = $('transport');
 function setTransport(mode) {

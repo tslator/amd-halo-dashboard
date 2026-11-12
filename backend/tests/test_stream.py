@@ -22,6 +22,7 @@ from halo_dashboard.store import HistoryStore
 from halo_dashboard.stream import Broadcaster
 from tests.test_api_contract import (
     CPU_DATA,
+    DISK_DATA,
     INF_DATA,
     MEM_DATA,
     POWER_DATA,
@@ -42,6 +43,7 @@ def _collectors() -> list[FakeCollector]:
         FakeCollector("cpu", "ok", CPU_DATA),
         FakeCollector("temperature", "ok", TEMP_DATA),
         FakeCollector("power", "ok", POWER_DATA),
+        FakeCollector("disk", "ok", DISK_DATA),
     ]
 
 
@@ -106,7 +108,7 @@ def test_sampler_publishes_one_snapshot_per_tick(tmp_path):
         assert payload["tick"] == 1
         assert payload["time"].endswith("Z")
         assert [env["source"] for env in payload["sources"]] == [
-            "memory", "inference", "cpu", "temperature", "power",
+            "memory", "inference", "cpu", "temperature", "power", "disk",
         ]
         assert payload["sources"][0]["data"] == MEM_DATA
 
@@ -192,11 +194,11 @@ def test_stream_initial_snapshot_arrives_before_any_tick(tmp_path):
         # ...whose payload validates against the pydantic model...
         StreamSnapshot.model_validate(data)
         # ...and against the text/event-stream schema in docs/openapi.yaml,
-        # all five source envelopes included.
+        # all six source envelopes included.
         VALIDATOR(STREAM_EVENT_SCHEMA).validate(data)
         # sources is an ordered array in SOURCE_NAMES order (contract).
         assert [s["source"] for s in data["sources"]] == [
-            "memory", "inference", "cpu", "temperature", "power",
+            "memory", "inference", "cpu", "temperature", "power", "disk",
         ]
         assert data["sources"][0]["data"] == MEM_DATA
         # the per-source envelope is exactly what the REST route serves.

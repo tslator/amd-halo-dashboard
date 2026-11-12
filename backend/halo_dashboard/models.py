@@ -228,6 +228,77 @@ class PowerHistoryResult(SourceStatus):
     points: list[PowerHistoryPoint]
 
 
+# -- disk ---------------------------------------------------------------------
+
+
+class DiskPartition(_StrictPayload):
+    """One partition of a disk (geometry plus filesystem usage).
+
+    ``mountpoints`` is empty when the partition is not mounted; usage and
+    inode counters are null when the filesystem is unknown or unreadable
+    (best-effort, never degrades the source).
+    """
+
+    device: str
+    start_bytes: int | None = None
+    size_bytes: int | None = None
+    mountpoints: list[str]
+    fstype: str | None = None
+    total_bytes: int | None = None
+    used_bytes: int | None = None
+    avail_bytes: int | None = None
+    inodes_total: int | None = None
+    inodes_used: int | None = None
+
+
+class DiskInfo(_StrictPayload):
+    """One physical disk and its nested partition table."""
+
+    device: str
+    model: str | None = None
+    size_bytes: int
+    rotational: bool
+    removable: bool
+    partitions: list[DiskPartition]
+
+
+class DiskData(_StrictPayload):
+    """Disk inventory plus block-device I/O rates.
+
+    ``disks`` lists whole devices only, with partitions nested inside;
+    the I/O fields are aggregate rates computed from ``/proc/diskstats``
+    counter deltas between sampler ticks, so they are null until the
+    collector has a baseline (first poll after start) — the CPU warm-up
+    precedent, never an error.
+    """
+
+    disks: list[DiskInfo]
+    read_bytes_per_s: float | None = None
+    write_bytes_per_s: float | None = None
+    read_iops: float | None = None
+    write_iops: float | None = None
+    util_pct: float | None = None
+    inflight: int | None = None
+    await_read_ms: float | None = None
+    await_write_ms: float | None = None
+
+
+class DiskResult(SourceStatus):
+    data: DiskData | None = None
+
+
+class DiskHistoryPoint(_StrictPayload):
+    t: str
+    read_bytes_per_s: float | None = None
+    write_bytes_per_s: float | None = None
+    util_pct: float | None = None
+
+
+class DiskHistoryResult(SourceStatus):
+    window: str
+    points: list[DiskHistoryPoint]
+
+
 # -- health -----------------------------------------------------------------
 
 
@@ -273,4 +344,6 @@ class StreamSnapshot(BaseModel):
 
     tick: int
     time: str
-    sources: list[MemoryResult | InferenceResult | CpuResult | TempResult | PowerResult]
+    sources: list[
+        MemoryResult | InferenceResult | CpuResult | TempResult | PowerResult | DiskResult
+    ]

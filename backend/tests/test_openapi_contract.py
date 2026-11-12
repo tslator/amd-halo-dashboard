@@ -84,9 +84,9 @@ def check(path: str, payload: dict) -> None:
 def test_spec_declares_every_endpoint():
     assert set(SPEC["paths"]) == {
         "/api/v1/health", "/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
-        "/api/v1/temp", "/api/v1/power",
+        "/api/v1/temp", "/api/v1/power", "/api/v1/disk",
         "/api/v1/memory/history", "/api/v1/inference/history", "/api/v1/cpu/history",
-        "/api/v1/temp/history", "/api/v1/power/history",
+        "/api/v1/temp/history", "/api/v1/power/history", "/api/v1/disk/history",
         "/api/v1/stream",
     }
 
@@ -249,6 +249,7 @@ def test_response_models_agree_with_spec():
     """The Pydantic models and the YAML must declare the same field sets."""
     from halo_dashboard.models import (
         CpuData,
+        DiskData,
         InferenceData,
         MemoryData,
         PowerData,
@@ -259,7 +260,7 @@ def test_response_models_agree_with_spec():
 
     for model, path in ((MemoryData, "/api/v1/memory"), (InferenceData, "/api/v1/inference"),
                         (CpuData, "/api/v1/cpu"), (TempData, "/api/v1/temp"),
-                        (PowerData, "/api/v1/power")):
+                        (PowerData, "/api/v1/power"), (DiskData, "/api/v1/disk")):
         data_schema = response_schema(path)["properties"]["data"]
         if "oneOf" in data_schema:  # data is `oneOf: [<Data>, null]`
             data_schema = next(s for s in data_schema["oneOf"] if s.get("type") == "object")
@@ -276,13 +277,14 @@ def test_stream_source_shapes_agree_with_rest():
     """The SSE per-source envelope cannot drift from the REST routes.
 
     ``StreamSnapshot.sources`` is an ordered array (memory, inference, cpu,
-    temperature, power per SOURCE_NAMES), so each ``oneOf`` member is
+    temperature, power, disk per SOURCE_NAMES), so each ``oneOf`` member is
     compared against the matching REST schema *and* the REST response
     model: a renamed, added or dropped field on any side fails here
     (ahd-zml.5).
     """
     from halo_dashboard.models import (
         CpuResult,
+        DiskResult,
         InferenceResult,
         MemoryResult,
         PowerResult,
@@ -291,11 +293,11 @@ def test_stream_source_shapes_agree_with_rest():
 
     members = stream_event_schema()["properties"]["sources"]["items"]["oneOf"]
     rest_paths = ("/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
-                  "/api/v1/temp", "/api/v1/power")
+                  "/api/v1/temp", "/api/v1/power", "/api/v1/disk")
     for member, path, model in zip(
         members,
         rest_paths,
-        (MemoryResult, InferenceResult, CpuResult, TempResult, PowerResult),
+        (MemoryResult, InferenceResult, CpuResult, TempResult, PowerResult, DiskResult),
         strict=True,
     ):
         sse = merge_all_of(resolve(member))

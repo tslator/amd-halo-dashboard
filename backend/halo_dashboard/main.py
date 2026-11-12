@@ -32,6 +32,7 @@ from fastapi.responses import StreamingResponse
 
 from .collectors.base import Collector, utc_now_iso
 from .collectors.cpu import CpuCollector
+from .collectors.disk import DiskCollector
 from .collectors.inference import InferenceCollector
 from .collectors.memory import MemoryCollector
 from .collectors.power import PowerCollector
@@ -41,6 +42,8 @@ from .log import configure_logging, get_logger
 from .models import (
     CpuHistoryResult,
     CpuResult,
+    DiskHistoryResult,
+    DiskResult,
     HealthResponse,
     InferenceHistoryResult,
     InferenceResult,
@@ -114,6 +117,7 @@ def create_app(
             CpuCollector(),
             TempCollector(),
             PowerCollector(),
+            DiskCollector(),
         ]
         # Per-source cadence (ahd-27i): the settings own the schedule, so an
         # injected or custom collector is armed from the same knobs.
@@ -222,6 +226,10 @@ def create_app(
     def get_power() -> dict[str, Any]:
         return latest("power")
 
+    @app.get("/api/v1/disk", response_model=DiskResult)
+    def get_disk() -> dict[str, Any]:
+        return latest("disk")
+
     @app.get("/api/v1/stream")
     async def get_stream() -> Response:
         """SSE snapshot stream (decision 5.1 as amended by ahd-zml).
@@ -303,6 +311,10 @@ def create_app(
     @app.get("/api/v1/power/history", response_model=PowerHistoryResult)
     def get_power_history(window: Window = "1h") -> dict[str, Any]:
         return history_result("power", window)
+
+    @app.get("/api/v1/disk/history", response_model=DiskHistoryResult)
+    def get_disk_history(window: Window = "1h") -> dict[str, Any]:
+        return history_result("disk", window)
 
     return app
 

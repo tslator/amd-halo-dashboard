@@ -44,7 +44,10 @@ class El {
   }
 
   get textContent() { return this._text; }
-  set textContent(v) { this._text = String(v); }
+  set textContent(v) {
+    this._text = String(v);
+    this.children.length = 0; // DOM semantics: assigning textContent drops children
+  }
   get firstChild() { return this.children[0] ?? null; }
 
   addEventListener() {}
@@ -249,14 +252,186 @@ test('power history maps package_w and annotates failures', async (t) => {
   });
 });
 
+// ── Disk panel ────────────────────────────────────────────────────────────────
+
+const DISK_DATA = {
+  disks: [
+    {
+      device: '/dev/nvme0n1', model: 'Samsung SSD 990 PRO', size_bytes: 1000,
+      rotational: false, removable: false,
+      partitions: [
+        { device: 'nvme0n1p1', start_bytes: 0, size_bytes: 100, mountpoints: ['/boot'],
+          fstype: 'vfat', total_bytes: 200, used_bytes: 140,
+          inodes_total: null, inodes_used: null, avail_bytes: 60 },
+        { device: 'nvme0n1p2', start_bytes: 250, size_bytes: 500, mountpoints: ['/'],
+          fstype: 'ext4', total_bytes: 1000, used_bytes: 900,
+          inodes_total: 60000, inodes_used: 3000, avail_bytes: 100 },
+      ],
+    },
+    {
+      device: '/dev/sda', model: null, size_bytes: 500, rotational: true, removable: false,
+      partitions: [
+        { device: 'sda1', start_bytes: null, size_bytes: null, mountpoints: [],
+          fstype: null, total_bytes: null, used_bytes: null,
+          avail_bytes: null, inodes_total: null, inodes_used: null },
+      ],
+    },
+  ],
+  read_bytes_per_s: 5e6, write_bytes_per_s: 2e6, read_iops: 12.4, write_iops: 87.6,
+  util_pct: 4.5, inflight: 0, await_read_ms: 0.3, await_write_ms: 1.2,
+};
+
+test('disk graphic: segment geometry, used fills, labels and tooltips', async (t) => {
+  const ctx = makeContext();
+  ctx.applySnapshot('disk', envelope('disk', DISK_DATA));
+  const graphic = ctx.el('disk-graphic');
+
+  await t.test('one row per disk, bar width scaled to the largest', () => {
+    assert.equal(graphic.children.length, 2);
+    const [row0, row1] = graphic.children;
+    assert.equal(row0.children[1].style.width, '100.00%');
+    assert.equal(row1.children[1].style.width, '50.00%');
+  });
+
+  await t.test('disk header: model or device + size + SSD/HDD badge', () => {
+    const [row0, row1] = graphic.children;
+    const [m0, s0, b0] = row0.children[0].children;
+    assert.equal(m0.textContent, 'Samsung SSD 990 PRO');
+    assert.equal(s0.textContent, '1000 B');
+    assert.equal(b0.textContent, 'SSD');
+    const [m1, , b1] = row1.children[0].children;
+    assert.equal(m1.textContent, '/dev/sda'); // model null falls back to device
+    assert.equal(b1.textContent, 'HDD');
+    assert.equal(b1.classList.contains('hdd'), true);
+  });
+
+  await t.test('partition segments positioned by start/size', () => {
+    const bar = graphic.children[0].children[1];
+    assert.equal(bar.children.length, 2); // sda1 has null geometry: skipped
+    const [p1, p2] = bar.children;
+    assert.equal(p1.style.left, '0.00%');
+    assert.equal(p1.style.width, '10.00%');
+    assert.equal(p2.style.left, '25.00%');
+    assert.equal(p2.style.width, '50.00%');
+  });
+
+  await t.test('used% fill with warn (>=70) / bad (>=85) thresholds', () => {
+    const [p1, p2] = graphic.children[0].children[1].children;
+    assert.equal(p1.children[0].style.width, '70.0%'); // 140/200
+    assert.equal(p1.children[0].classList.contains('warn'), true);
+    assert.equal(p1.children[0].classList.contains('bad'), false);
+    assert.equal(p2.children[0].style.width, '90.0%'); // 900/1000
+    assert.equal(p2.children[0].classList.contains('bad'), true);
+  });
+
+  await t.test('mountpoint label (device when unmounted) + title tooltip', () => {
+    const [p1, p2] = graphic.children[0].children[1].children;
+    assert.equal(p1.children[1].textContent, '/boot 70%');
+    assert.equal(p2.children[1].textContent, '/ 90%');
+    assert.match(p2.title, /nvme0n1p2/);
+    assert.match(p2.title, /ext4/);
+    assert.match(p2.title, /900 B \/ 1000 B/);
+    assert.match(p2.title, /inodes/);
+  });
+
+  await t.test('I/O tiles (MB/s decimal, em-dash-free payload here)', () => {
+    assert.equal(ctx.el('disk-read').textContent, '5 MB/s');
+    assert.equal(ctx.el('disk-write').textContent, '2 MB/s');
+    assert.equal(ctx.el('disk-iops').textContent, '12 / 88');
+    assert.equal(ctx.el('disk-util').textContent, '4.5%');
+    assert.equal(ctx.el('disk-await').textContent, '0.3 / 1.2 ms');
+  });
+});
+
+test('disk graphic rebuilds only when the device set changes', async (t) => {
+  const ctx = makeContext();
+  ctx.applySnapshot('disk', envelope('disk', DISK_DATA));
+  const graphic = ctx.el('disk-graphic');
+  const seg = graphic.children[0].children[1].children[1];
+
+  const second = structuredClone(DISK_DATA);
+  second.disks[0].partitions[1].used_bytes = 500; // same devices, new usage
+  ctx.applySnapshot('disk', envelope('disk', second));
+  await t.test('same device list: DOM reused, fill updated in place', () => {
+    assert.equal(graphic.children.length, 2);
+    assert.equal(graphic.children[0].children[1].children[1], seg);
+    assert.equal(seg.children[0].style.width, '50.0%');
+  });
+
+  const grown = structuredClone(second);
+  grown.disks[0].partitions.push({
+    device: 'nvme0n1p3', start_bytes: 800, size_bytes: 200, mountpoints: ['/data'],
+    fstype: 'ext4', total_bytes: 100, used_bytes: 10,
+    inodes_total: null, inodes_used: null, avail_bytes: 90,
+  });
+  ctx.applySnapshot('disk', envelope('disk', grown));
+  await t.test('new partition appears: graphic rebuilt', () => {
+    assert.equal(graphic.children.length, 2);
+    assert.notEqual(graphic.children[0].children[1].children[1], seg);
+    assert.equal(graphic.children[0].children[1].children.length, 3);
+  });
+});
+
+test('disk tiles render warm-up nulls as em-dashes and degrade like other panels', async (t) => {
+  const ctx = makeContext();
+  const warmup = {
+    disks: [], read_bytes_per_s: null, write_bytes_per_s: null, read_iops: null,
+    write_iops: null, util_pct: null, inflight: null, await_read_ms: null, await_write_ms: null,
+  };
+  ctx.applySnapshot('disk', envelope('disk', warmup));
+  await t.test('first poll: all I/O tiles em-dash', () => {
+    for (const id of ['disk-read', 'disk-write', 'disk-iops', 'disk-util', 'disk-await']) {
+      assert.equal(ctx.el(id).textContent, '—', id);
+    }
+  });
+
+  ctx.applySnapshot('disk', envelope('disk', warmup, false, 'diskstats unreadable'));
+  await t.test('STALE banner + dim via the shared state machine', () => {
+    assert.equal(ctx.el('disk-banner').hidden, false);
+    assert.match(ctx.el('disk-banner').textContent, /^STALE .*diskstats unreadable$/);
+    assert.equal(ctx.el('disk-panel').classList.contains('dim'), true);
+  });
+});
+
+test('disk history maps read/write MB/s and util on the dual axis', async (t) => {
+  const ctx = makeContext();
+  const chart = Chart(ctx, 'disk-chart');
+  ctx.responses.set('/api/v1/disk/history?window=1h', {
+    ...envelope('disk', null),
+    ok: true,
+    window: '1h',
+    points: [
+      { t: NOW, read_bytes_per_s: 2e6, write_bytes_per_s: 1e6, util_pct: 50 },
+      { t: NOW, read_bytes_per_s: null, write_bytes_per_s: 3e6, util_pct: null },
+    ],
+  });
+  await ctx.loadHistory('disk');
+  await t.test('bytes/s converted to decimal MB/s; util passthrough with nulls', () => {
+    assert.deepEqual(chart.data.datasets[0].data, [2, null]);
+    assert.deepEqual(chart.data.datasets[1].data, [1, 3]);
+    assert.deepEqual(chart.data.datasets[2].data, [50, null]);
+    assert.equal(chart.data.datasets[2].yAxisID, 'y1');
+    assert.equal(chart.options.scales.y1.max, 100);
+    assert.match(ctx.el('disk-history-note').textContent, /history 1h · 2 pts/);
+  });
+});
+
 // ── Wiring ────────────────────────────────────────────────────────────────────
 
 test('boot wires the new sources into the polled history loop', async () => {
   const ctx = makeContext();
   await flush();
-  for (const url of ['/api/v1/temp/history?window=1h', '/api/v1/power/history?window=1h']) {
+  for (const url of ['/api/v1/temp/history?window=1h', '/api/v1/power/history?window=1h',
+                     '/api/v1/disk/history?window=1h']) {
     assert.ok(ctx.fetchCalls.includes(url), `missing boot fetch for ${url}`);
   }
+});
+
+test('disk snapshot route is plain /disk (no route override)', async () => {
+  const ctx = makeContext();
+  ctx.responses.set('/api/v1/disk', envelope('disk', { disks: [] }));
+  await ctx.loadSnapshot('disk');
+  assert.ok(ctx.fetchCalls.includes('/api/v1/disk'), ctx.fetchCalls.join(','));
 });
 
 // ── helpers ───────────────────────────────────────────────────────────────────

@@ -49,6 +49,39 @@ CPU_DATA = {
 }
 TEMP_DATA = {"cpu_temp_c": 45.5, "gpu_temp_c": 61.0, "ssd_temp_c": 39.0}
 POWER_DATA = {"power_w": 75.3, "power_source": "power1_average"}
+DISK_DATA = {
+    "disks": [
+        {
+            "device": "nvme0n1",
+            "model": "Samsung SSD 990 PRO 1TB",
+            "size_bytes": 1000204886016,
+            "rotational": False,
+            "removable": False,
+            "partitions": [
+                {
+                    "device": "nvme0n1p3",
+                    "start_bytes": 2147585536,
+                    "size_bytes": 997946098176,
+                    "mountpoints": ["/"],
+                    "fstype": "ext4",
+                    "total_bytes": 982_000_000_000,
+                    "used_bytes": 410_000_000_000,
+                    "avail_bytes": 522_000_000_000,
+                    "inodes_total": 61_000_000,
+                    "inodes_used": 1_850_000,
+                },
+            ],
+        },
+    ],
+    "read_bytes_per_s": 40960.0,
+    "write_bytes_per_s": 204800.0,
+    "read_iops": 3.2,
+    "write_iops": 18.5,
+    "util_pct": 4.5,
+    "inflight": 0,
+    "await_read_ms": 0.3,
+    "await_write_ms": 1.2,
+}
 
 
 class FakeCollector:
@@ -75,7 +108,7 @@ class FakeCollector:
 
 
 def make_client(tmp_path, mem_mode="ok", inf_mode="ok", cpu_mode="ok",
-                temp_mode="ok", power_mode="ok", store=None) -> TestClient:
+                temp_mode="ok", power_mode="ok", disk_mode="ok", store=None) -> TestClient:
     store = store or HistoryStore(tmp_path / "test.db")
     app = create_app(
         settings=Settings(db_path=str(tmp_path / "test.db"), sample_interval_s=3600),
@@ -87,6 +120,7 @@ def make_client(tmp_path, mem_mode="ok", inf_mode="ok", cpu_mode="ok",
             FakeCollector("temperature", temp_mode,
                           TEMP_DATA if temp_mode != "never" else None),
             FakeCollector("power", power_mode, POWER_DATA if power_mode != "never" else None),
+            FakeCollector("disk", disk_mode, DISK_DATA if disk_mode != "never" else None),
         ],
     )
     return TestClient(app)
@@ -116,7 +150,7 @@ def test_health_ok(tmp_path):
         assert body["sampler"]["errors"] == 0
         assert body["sampler"]["last_tick_age_s"] is not None
         assert [s["source"] for s in body["sources"]] == [
-            "memory", "inference", "cpu", "temperature", "power",
+            "memory", "inference", "cpu", "temperature", "power", "disk",
         ]
         for s in body["sources"]:
             assert set(s) == {"source", "ok", "stale", "error", "age_s", "consecutive_failures"}
@@ -229,6 +263,36 @@ def test_power_snapshot_shape(tmp_path):
         assert data["power_source"] in ("power1_average", "power1_input")
 
 
+def test_disk_snapshot_shape(tmp_path):
+    with make_client(tmp_path) as client:
+        body = client.get("/api/v1/disk").json()
+        check_envelope(body, "disk")
+        assert body["ok"] is True and body["stale"] is False
+        data = body["data"]
+        assert set(data) == {
+            "disks", "read_bytes_per_s", "write_bytes_per_s", "read_iops",
+            "write_iops", "util_pct", "inflight", "await_read_ms", "await_write_ms",
+        }
+        for field in ("read_bytes_per_s", "write_bytes_per_s", "read_iops",
+                      "write_iops", "util_pct", "await_read_ms", "await_write_ms"):
+            assert data[field] is None or isinstance(data[field], float), field
+        assert data["inflight"] is None or isinstance(data["inflight"], int)
+        for disk in data["disks"]:
+            assert set(disk) == {
+                "device", "model", "size_bytes", "rotational", "removable", "partitions",
+            }
+            assert isinstance(disk["size_bytes"], int)
+            assert isinstance(disk["rotational"], bool)
+            assert isinstance(disk["removable"], bool)
+            for part in disk["partitions"]:
+                assert set(part) == {
+                    "device", "start_bytes", "size_bytes", "mountpoints", "fstype",
+                    "total_bytes", "used_bytes", "avail_bytes",
+                    "inodes_total", "inodes_used",
+                }
+                assert isinstance(part["mountpoints"], list)
+
+
 def test_degraded_serves_last_good_with_http_200(tmp_path):
     """Decision 5.4: degradation lives in the body; HTTP stays 200."""
     with make_client(tmp_path, mem_mode="stale", inf_mode="stale",
@@ -288,6 +352,10 @@ def seed_store(tmp_path) -> HistoryStore:
             "cpu_temp_c": 40.0 + i, "gpu_temp_c": 55.0 + i, "ssd_temp_c": 35.0,
         })
         store.insert("power", base + i * 5, {"power_w": 10.0 + i})
+        store.insert("disk", base + i * 5, {
+            "read_bytes_per_s": 1000.0 + i, "write_bytes_per_s": 5000.0 + i,
+            "util_pct": 2.0, "read_iops": 1.0, "write_iops": 5.0,
+        })
     # a few fresh samples inside the last hour
     for i in range(5):
         store.insert("memory", now - i * 5, {"used_bytes": 41_000_000_000,
@@ -301,6 +369,10 @@ def seed_store(tmp_path) -> HistoryStore:
         store.insert("temperature", now - i * 5, {"cpu_temp_c": 45.0, "gpu_temp_c": 60.0,
                                                   "ssd_temp_c": None})
         store.insert("power", now - i * 5, {"power_w": 30.0})
+        store.insert("disk", now - i * 5, {
+            "read_bytes_per_s": 2000.0, "write_bytes_per_s": 8000.0,
+            "util_pct": 4.0, "read_iops": 2.0, "write_iops": 9.0,
+        })
     return store
 
 
@@ -396,6 +468,22 @@ def test_power_history_shape(tmp_path):
             assert p["package_w"] is None or isinstance(p["package_w"], float)
 
 
+def test_disk_history_shape(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/disk/history", params={"window": "6h"}).json()
+        check_envelope(body, "disk")
+        assert body["window"] == "6h"
+        points = body["points"]
+        assert len(points) > 0
+        assert [p["t"] for p in points] == sorted(p["t"] for p in points)
+        assert len(points) == 8 + 5 + 1
+        for p in points:
+            assert set(p) == {"t", "read_bytes_per_s", "write_bytes_per_s", "util_pct"}
+            for field in ("read_bytes_per_s", "write_bytes_per_s", "util_pct"):
+                assert p[field] is None or isinstance(p[field], float), field
+
+
 def test_history_window_default_and_all_values(tmp_path):
     store = seed_store(tmp_path)
     with make_client(tmp_path, store=store) as client:
@@ -403,7 +491,7 @@ def test_history_window_default_and_all_values(tmp_path):
         for window in ("1h", "6h", "24h", "7d"):
             for path in ("/api/v1/memory/history", "/api/v1/inference/history",
                          "/api/v1/cpu/history", "/api/v1/temp/history",
-                         "/api/v1/power/history"):
+                         "/api/v1/power/history", "/api/v1/disk/history"):
                 resp = client.get(path, params={"window": window})
                 assert resp.status_code == 200, (path, window)
                 assert resp.json()["window"] == window
@@ -413,7 +501,7 @@ def test_history_bad_window_is_422(tmp_path):
     with make_client(tmp_path) as client:
         for path in ("/api/v1/memory/history", "/api/v1/inference/history",
                      "/api/v1/cpu/history", "/api/v1/temp/history",
-                     "/api/v1/power/history"):
+                     "/api/v1/power/history", "/api/v1/disk/history"):
             assert client.get(path, params={"window": "bad"}).status_code == 422
 
 

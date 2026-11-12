@@ -22,8 +22,8 @@ info:
     - 5.1/5.2 (amended by ahd-zml, 2026-11-12) — snapshots are pushed
       over `GET /api/v1/stream` (SSE), one combined event per sampler
       tick; history stays polled (30 s + on window change). The REST
-      snapshot routes (`/memory`, `/inference`, `/cpu`, `/temp`, `/power`)
-      remain
+      snapshot routes (`/memory`, `/inference`, `/cpu`, `/temp`, `/power`,
+      `/disk`) remain
       supported permanently as the automatic fallback path and the
       interface used by tests and monitoring.
     - The backend binds `127.0.0.1:8777`; nginx (`:8082`) proxies `/api/`
@@ -160,6 +160,30 @@ paths:
               schema:
                 $ref: "#/components/schemas/PowerResult"
 
+  /api/v1/disk:
+    get:
+      operationId: getDisk
+      summary: Latest disk inventory + I/O snapshot
+      description: |
+        Source (bead ahd-zn1): `/sys/block` device inventory (model,
+        size, rotational/removable flags, nested partitions with
+        filesystem usage) plus aggregate I/O rates from `/proc/diskstats`
+        counter deltas between sampler ticks. The rate fields
+        (`*_per_s`, `*_iops`, `util_pct`, `await_*_ms`) are `null` until
+        the collector has a baseline — first poll after start — a valid
+        warm-up state, not an error, mirroring the CPU `*_pct` precedent.
+        `inflight` is an instantaneous queue depth, not a delta. Only a
+        failure to read the device inventory at all serves last good
+        value with `stale: true`, `ok: false`; per-partition usage is
+        best-effort (null fields) and never degrades the source.
+      responses:
+        "200":
+          description: Disk snapshot (possibly stale/degraded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiskResult"
+
   /api/v1/memory/history:
     get:
       operationId: getMemoryHistory
@@ -240,6 +264,22 @@ paths:
         "422":
           description: Invalid `window` value.
 
+  /api/v1/disk/history:
+    get:
+      operationId: getDiskHistory
+      summary: Disk I/O history over a bounded window
+      parameters:
+        - $ref: "#/components/schemas/WindowParam"
+      responses:
+        "200":
+          description: Downsampled disk history points (newest last).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiskHistoryResult"
+        "422":
+          description: Invalid `window` value.
+
   /api/v1/stream:
     get:
       operationId: streamSnapshots
@@ -247,7 +287,7 @@ paths:
       description: |
         Server-sent events (decision 5.1 as amended by ahd-zml,
         2026-11-12). One `snapshot` event per sampler sub-tick carries all
-        five source envelopes verbatim, so the 5.4 error contract carries
+        six source envelopes verbatim, so the 5.4 error contract carries
         over unchanged. Since ahd-27i sources sample on their own cadence
         (memory/CPU commonly 1–2 s, inference 5 s), the stream follows the
         fastest source and envelopes within one event may differ in
@@ -311,7 +351,7 @@ components:
       properties:
         source:
           type: string
-          enum: [memory, inference, cpu, temperature, power]
+          enum: [memory, inference, cpu, temperature, power, disk]
         ok:
           type: boolean
         stale:
@@ -558,6 +598,119 @@ components:
             `power1_input` as fallback). Snapshot-only diagnostic, never
             persisted.
 
+    DiskPartition:
+      type: object
+      description: >
+        One partition of a disk (geometry plus filesystem usage).
+        `mountpoints` is empty when the partition is not mounted; usage
+        and inode counters are null when the filesystem is unknown or
+        unreadable (best-effort, never degrades the source).
+      additionalProperties: false
+      required: [device, mountpoints]
+      properties:
+        device:
+          type: string
+          description: Kernel device name (e.g. `/dev/nvme0n1p1`).
+        start_bytes:
+          type: ["integer", "null"]
+          description: Partition start offset on the disk (bytes).
+        size_bytes:
+          type: ["integer", "null"]
+          description: Partition size (bytes).
+        mountpoints:
+          type: array
+          description: Mount points; empty when not mounted.
+          items:
+            type: string
+        fstype:
+          type: ["string", "null"]
+          description: Filesystem type (e.g. ext4, vfat). Null when unknown.
+        total_bytes:
+          type: ["integer", "null"]
+          description: Filesystem total size (bytes). Null when not mounted or unreadable.
+        used_bytes:
+          type: ["integer", "null"]
+          description: Filesystem used space (bytes).
+        avail_bytes:
+          type: ["integer", "null"]
+          description: Space available to unprivileged users (bytes).
+        inodes_total:
+          type: ["integer", "null"]
+          description: Total inode count. Null for filesystems without inodes.
+        inodes_used:
+          type: ["integer", "null"]
+          description: Inodes in use.
+
+    DiskInfo:
+      type: object
+      description: One physical disk and its nested partition table.
+      additionalProperties: false
+      required: [device, size_bytes, rotational, removable, partitions]
+      properties:
+        device:
+          type: string
+          description: Whole-device name (e.g. `/dev/nvme0n1`).
+        model:
+          type: ["string", "null"]
+          description: Model string from sysfs; null when unreadable.
+        size_bytes:
+          type: integer
+          description: Raw device capacity (bytes).
+        rotational:
+          type: boolean
+          description: true for spinning disks, false for SSD/NVMe.
+        removable:
+          type: boolean
+          description: true for removable-media devices.
+        partitions:
+          type: array
+          description: Partitions of this disk (nested, not listed as devices).
+          items:
+            $ref: "#/components/schemas/DiskPartition"
+
+    DiskData:
+      type: object
+      description: >
+        Disk inventory plus aggregate block-device I/O rates. `disks`
+        lists whole devices only; the rate fields are `/proc/diskstats`
+        counter deltas between sampler ticks and are null until the
+        collector has a baseline (first poll after start), never an
+        error.
+      additionalProperties: false
+      required: [disks]
+      properties:
+        disks:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiskInfo"
+        read_bytes_per_s:
+          type: ["number", "null"]
+          description: Aggregate read throughput over all disks (bytes/s).
+        write_bytes_per_s:
+          type: ["number", "null"]
+          description: Aggregate write throughput (bytes/s).
+        read_iops:
+          type: ["number", "null"]
+          description: Aggregate read completions per second.
+        write_iops:
+          type: ["number", "null"]
+          description: Aggregate write completions per second.
+        util_pct:
+          type: ["number", "null"]
+          description: >
+            Busy time percentage (diskstats io in progress field), 0–100
+            for the aggregate; on NVMe multi-queue devices this is a
+            lower bound.
+        inflight:
+          type: ["integer", "null"]
+          description: I/O requests currently queued (instantaneous).
+        await_read_ms:
+          type: ["number", "null"]
+          description: Average read latency (ms) over the tick delta.
+        await_write_ms:
+          type: ["number", "null"]
+          description: Average write latency (ms) over the tick delta.
+
     MemoryResult:
       allOf:
         - $ref: "#/components/schemas/SourceStatus"
@@ -615,6 +768,19 @@ components:
             data:
               oneOf:
                 - $ref: "#/components/schemas/PowerData"
+                - type: "null"
+              description: >
+                Null only if the collector has *never* succeeded; otherwise
+                the last good value (with stale:true on failure).
+
+    DiskResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - $ref: "#/components/schemas/DiskData"
                 - type: "null"
               description: >
                 Null only if the collector has *never* succeeded; otherwise
@@ -699,6 +865,21 @@ components:
           type: string
           format: date-time
         package_w:
+          type: ["number", "null"]
+
+    DiskHistoryPoint:
+      type: object
+      additionalProperties: false
+      required: [t]
+      properties:
+        t:
+          type: string
+          format: date-time
+        read_bytes_per_s:
+          type: ["number", "null"]
+        write_bytes_per_s:
+          type: ["number", "null"]
+        util_pct:
           type: ["number", "null"]
 
     MemoryHistoryResult:
@@ -786,6 +967,23 @@ components:
               items:
                 $ref: "#/components/schemas/PowerHistoryPoint"
 
+    DiskHistoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          required: [window, points]
+          properties:
+            source:
+              const: disk
+            window:
+              type: string
+              enum: [1h, 6h, 24h, 7d]
+            points:
+              type: array
+              description: Chronological (oldest first).
+              items:
+                $ref: "#/components/schemas/DiskHistoryPoint"
+
     StreamSnapshot:
       type: object
       description: >
@@ -816,6 +1014,7 @@ components:
               - $ref: "#/components/schemas/CpuResult"
               - $ref: "#/components/schemas/TempResult"
               - $ref: "#/components/schemas/PowerResult"
+              - $ref: "#/components/schemas/DiskResult"
 
     HealthResponse:
       type: object
@@ -863,7 +1062,7 @@ components:
             properties:
               source:
                 type: string
-                enum: [memory, inference, cpu, temperature, power]
+                enum: [memory, inference, cpu, temperature, power, disk]
               ok:
                 type: boolean
               stale:
