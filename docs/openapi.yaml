@@ -275,7 +275,13 @@ components:
         status:
           type: string
           enum: [idle, busy]
-          description: Derived from /health "busy" flag.
+          description: >
+            busy when /health reports in_flight > 0 or queued > 0, falling
+            back to the "busy" flag when both counters are absent. The
+            "busy" flag alone is not usable: halogen 0.20.1 keeps it false
+            for the whole of a real request (ahd-13y). A degraded
+            (stale:true) response carries the last good value, so consumers
+            must treat status as unknown when ok is false.
         model:
           type: ["string", "null"]
         version_api:

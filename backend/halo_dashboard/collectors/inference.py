@@ -1,7 +1,7 @@
 """Halogen inference adapter (bead ahd-gcw, docs/spike-2-halogen-metrics.md).
 
-One poll per ``collect()``: ``GET {base}/health`` (model, busy/idle, slots,
-queue, versions) + ``GET {base}/metrics`` (Prometheus text). Field names
+One poll per ``collect()``: ``GET {base}/health`` (model, queue counters,
+slots, versions) + ``GET {base}/metrics`` (Prometheus text). Field names
 match ``InferenceData`` in docs/openapi.yaml exactly.
 
 Notes from spike 2:
@@ -67,6 +67,21 @@ def _as_int(value: float | None) -> int | None:
     return None if value is None else int(value)
 
 
+def derive_status(health: dict[str, Any]) -> str:
+    """Busy/idle from the queue counters, with ``busy`` only as a fallback.
+
+    The ``/health`` ``busy`` flag is unreliable on halogen 0.20.1: measured
+    over two real requests of 53.2 s and 45.1 s (``max_tokens=4000``), it
+    stayed ``false`` in 136 of 136 samples while ``in_flight`` was 1 in 82
+    of them and ``llamacpp:requests_processing`` agreed (ahd-13y). The
+    counters are the signal; ``busy`` is kept for runtimes that expose only
+    that field.
+    """
+    if health.get("in_flight") or health.get("queued") or health.get("busy"):
+        return "busy"
+    return "idle"
+
+
 def map_inference_data(health: dict[str, Any], samples: dict[str, float],
                        build_info: dict[str, str]) -> dict[str, Any]:
     """Map observed payloads onto the OpenAPI InferenceData shape."""
@@ -77,7 +92,7 @@ def map_inference_data(health: dict[str, Any], samples: dict[str, float],
     if ratio is None and kv_used is not None and kv_total:
         ratio = kv_used / kv_total
     return {
-        "status": "busy" if health.get("busy") else "idle",
+        "status": derive_status(health),
         "model": health.get("model") or build_info.get("model"),
         "version_api": version.get("api") or build_info.get("version"),
         "version_engine": version.get("engine") or build_info.get("engine_version"),

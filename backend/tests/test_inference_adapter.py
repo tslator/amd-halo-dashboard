@@ -99,6 +99,42 @@ def test_busy_flag_maps_to_status():
     assert data["in_flight"] == 2
 
 
+def status_for(**health_overrides) -> str:
+    """Status the adapter reports for a /health payload with these overrides."""
+    health = dict(HEALTH, **health_overrides)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json=health)
+        return httpx.Response(200, text=METRICS_TEXT)
+
+    collector = InferenceCollector(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return run(collector.collect())["data"]["status"]
+
+
+def test_in_flight_drives_status_when_busy_flag_is_stuck():
+    """ahd-13y: halogen 0.20.1 keeps /health `busy` false during real work.
+
+    Measured over two requests of 53.2 s and 45.1 s: busy=false in 136/136
+    samples while in_flight was 1 in 82 of them.
+    """
+    assert status_for(busy=False, in_flight=1, queued=0) == "busy"
+
+
+def test_queued_requests_count_as_busy():
+    assert status_for(busy=False, in_flight=0, queued=3) == "busy"
+
+
+def test_no_work_is_idle():
+    assert status_for(busy=False, in_flight=0, queued=0) == "idle"
+
+
+def test_missing_counters_fall_back_to_busy_flag():
+    """Counters absent (older runtime): the `busy` flag still decides."""
+    assert status_for(busy=True, in_flight=None, queued=None) == "busy"
+    assert status_for(busy=False, in_flight=None, queued=None) == "idle"
+
+
 def test_unreachable_serves_last_good_then_null():
     # Never succeeded: data null.
     collector = InferenceCollector(client=make_client(healthy=False))

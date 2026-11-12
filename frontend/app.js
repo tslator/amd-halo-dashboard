@@ -115,6 +115,11 @@ const panels = {
 // Last raw payloads, kept so panels can re-render without refetching.
 const latest = { memory: null, cpu: null, inference: null };
 
+// Per-source degraded flag (ok=false stale, or the API is unreachable).
+// Panels that show a *state* rather than a measurement must not present a
+// last-good value as current (ahd-3rg).
+const degraded = { memory: false, cpu: false, inference: false };
+
 function setBanner(p, kind, text) {
   if (kind === 'ok') {
     p.banner.hidden = true;
@@ -132,6 +137,7 @@ function setBanner(p, kind, text) {
 function applySnapshot(name, result) {
   const p = panels[name];
   if (result && typeof result === 'object' && 'ok' in result) {
+    degraded[name] = !result.ok;
     if (result.ok) {
       setBanner(p, 'ok');
     } else {
@@ -145,7 +151,11 @@ function applySnapshot(name, result) {
       p.render();
     }
   } else {
+    degraded[name] = true;
     setBanner(p, 'offline', 'OFFLINE — cannot reach dashboard API');
+    // Re-render the last good payload so state badges fall back to UNKNOWN
+    // instead of freezing on their last value (ahd-3rg).
+    if (latest[name]) p.render();
   }
 }
 
@@ -450,10 +460,13 @@ function renderInferenceData() {
 
   const badge = $('inf-status');
   const busy = d.status === 'busy';
-  const known = busy || d.status === 'idle';
+  const known = !degraded.inference && (busy || d.status === 'idle');
   badge.textContent = known ? (busy ? 'BUSY' : 'IDLE') : 'UNKNOWN';
-  badge.classList.toggle('busy', busy);
+  badge.classList.toggle('busy', busy && known);
   badge.classList.toggle('unknown', !known);
+  badge.title = known
+    ? 'queue state from the engine /health counters'
+    : 'engine unreachable — last known state, not current';
 
   $('inf-model').textContent = d.model ?? '—';
   const va = d.version_api, ve = d.version_engine;

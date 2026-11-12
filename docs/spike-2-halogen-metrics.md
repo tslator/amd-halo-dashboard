@@ -66,6 +66,12 @@ Single-model server: `/v1/models` returns exactly one entry. Recommend
 
 ### 3. Idle/busy state — `GET /health`
 
+**Corrected 2026-11-12 (ahd-13y): do not use the `busy` field.** Measured on
+0.20.1 over two real requests (53.2 s and 45.1 s, `max_tokens=4000`),
+`busy` stayed `false` in 136/136 samples while `in_flight` was 1 in 82 of
+them and `llamacpp:requests_processing` agreed. Use `in_flight` / `queued`
+(or `busy_for_s`, which tracks correctly).
+
 Dedicated fields, no inference needed:
 
 ```json
