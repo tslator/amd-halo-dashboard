@@ -40,10 +40,15 @@ prometheus lib). Dependencies are declared in
 | Variable | Default | Meaning |
 |---|---|---|
 | `HALO_HALOGEN_BASE_URL` | `http://amd-halo.local:8080` | Halogen proxy base URL |
-| `HALO_DB_PATH` | `backend/halo-dashboard.db` | SQLite history file |
+| `HALO_DB_PATH` | `backend/halo-dashboard.db` | SQLite history file (relative paths resolve against the repo root, not the working directory) |
 | `HALO_SAMPLE_INTERVAL_S` | `5` | sampler interval (decision 4.2) |
 | `HALO_BIND_HOST` / `HALO_BIND_PORT` | `127.0.0.1` / `8777` | bind address (nginx upstream) |
 | `HALO_RETENTION_DAYS` | `7` | history retention (decision 4.1) |
+| `HALO_LOG_LEVEL` | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR`; collector degradations log at WARNING, recoveries at INFO |
+
+A malformed value fails at startup and names the variable
+(`HALO_BIND_PORT='87aa' is not an integer port`) instead of raising a bare
+`ValueError` from `float()` (ahd-2zr.9).
 
 For systemd, put overrides in `/etc/default/halo-dashboard`
 (`KEY=value` lines, `root:root` 644; the unit loads it via
@@ -54,8 +59,13 @@ the env file, so every variable above can be overridden there.
 
 ```bash
 cd /opt/halo-dashboard/backend
-uv run uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
+uv run halo-dashboard-backend        # binds HALO_BIND_HOST:HALO_BIND_PORT
 ```
+
+The console script is the same entrypoint systemd runs, so the env vars
+above take effect. `uv run uvicorn halo_dashboard.main:app --host ... --port
+...` still works, but the CLI flags win over `HALO_BIND_*` — prefer the
+script (ahd-2zr.7).
 
 ## 4. systemd install
 

@@ -47,8 +47,12 @@ WorkingDirectory=/opt/halo-dashboard/backend
 Environment=HALO_DB_PATH=/var/lib/halo-dashboard/halo-dashboard.db
 Environment=HALO_BIND_HOST=127.0.0.1
 Environment=HALO_BIND_PORT=8777
+Environment=HALO_LOG_LEVEL=INFO
 EnvironmentFile=-/etc/default/halo-dashboard
-ExecStart=/opt/halo-dashboard/backend/.venv/bin/uvicorn halo_dashboard.main:app --host 127.0.0.1 --port 8777
+# The console script reads HALO_BIND_HOST/HALO_BIND_PORT itself; the old
+# `uvicorn halo_dashboard.main:app --host ... --port ...` form hard-coded the
+# CLI flags, which silently overrode those variables (ahd-2zr.7).
+ExecStart=/opt/halo-dashboard/backend/.venv/bin/halo-dashboard-backend
 Restart=on-failure
 RestartSec=2
 # stdout/stderr -> journald (rotation is journald's job, decision 7.5)
