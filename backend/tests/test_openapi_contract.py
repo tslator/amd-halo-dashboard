@@ -17,6 +17,7 @@ from halo_dashboard.config import Settings
 from halo_dashboard.main import create_app
 from halo_dashboard.store import HistoryStore
 from tests.test_api_contract import (
+    CPU_DATA,
     INF_DATA,
     MEM_DATA,
     FakeCollector,
@@ -66,8 +67,8 @@ def check(path: str, payload: dict) -> None:
 
 def test_spec_declares_every_endpoint():
     assert set(SPEC["paths"]) == {
-        "/api/v1/health", "/api/v1/memory", "/api/v1/inference",
-        "/api/v1/memory/history", "/api/v1/inference/history",
+        "/api/v1/health", "/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
+        "/api/v1/memory/history", "/api/v1/inference/history", "/api/v1/cpu/history",
     }
 
 
@@ -86,6 +87,11 @@ def test_inference_snapshot_matches_spec(tmp_path):
         check("/api/v1/inference", client.get("/api/v1/inference").json())
 
 
+def test_cpu_snapshot_matches_spec(tmp_path):
+    with make_client(tmp_path) as client:
+        check("/api/v1/cpu", client.get("/api/v1/cpu").json())
+
+
 def test_memory_history_matches_spec(tmp_path):
     store = seed_store(tmp_path)
     with make_client(tmp_path, store=store) as client:
@@ -100,11 +106,20 @@ def test_inference_history_matches_spec(tmp_path):
         check("/api/v1/inference/history", client.get("/api/v1/inference/history").json())
 
 
+def test_cpu_history_matches_spec(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/cpu/history", params={"window": "6h"}).json()
+        check("/api/v1/cpu/history", body)
+        assert body["points"], "seeded store should produce points"
+
+
 def test_degraded_envelopes_still_match_spec(tmp_path):
     """The stale/never-succeeded states are contract states, not exceptions."""
     for mode in ("stale", "never"):
-        with make_client(tmp_path, mem_mode=mode, inf_mode=mode) as client:
-            for path in ("/api/v1/memory", "/api/v1/inference", "/api/v1/health"):
+        with make_client(tmp_path, mem_mode=mode, inf_mode=mode, cpu_mode=mode) as client:
+            for path in ("/api/v1/memory", "/api/v1/inference", "/api/v1/cpu",
+                         "/api/v1/health"):
                 body = client.get(path).json()
                 check(path, body)
                 if path != "/api/v1/health":
@@ -133,6 +148,15 @@ def test_spec_rejects_undeclared_inference_field():
         )
 
 
+def test_spec_rejects_undeclared_cpu_field():
+    bad = dict(CPU_DATA, gpu_temperature_c=61.0)
+    with pytest.raises(jsonschema.ValidationError):
+        VALIDATOR(response_schema("/api/v1/cpu")).validate(
+            {"source": "cpu", "ok": True, "stale": False,
+             "timestamp": "2026-11-11T12:00:00Z", "data": bad}
+        )
+
+
 def test_endpoint_rejects_undeclared_field_at_runtime(tmp_path):
     """Same rule enforced by the response model: a stray key is a 500, not a
     silently dropped field (decision 5.4 reserves 500 for backend faults)."""
@@ -143,18 +167,21 @@ def test_endpoint_rejects_undeclared_field_at_runtime(tmp_path):
         collectors=[
             FakeCollector("memory", "ok", dict(MEM_DATA, model_temperature_c=61.0)),
             FakeCollector("inference", "ok", INF_DATA),
+            FakeCollector("cpu", "ok", dict(CPU_DATA, gpu_temperature_c=61.0)),
         ],
     )
     with TestClient(app, raise_server_exceptions=False) as client:
         assert client.get("/api/v1/memory").status_code == 500
         assert client.get("/api/v1/inference").status_code == 200
+        assert client.get("/api/v1/cpu").status_code == 500
 
 
 def test_response_models_agree_with_spec():
     """The Pydantic models and the YAML must declare the same field sets."""
-    from halo_dashboard.models import InferenceData, MemoryData
+    from halo_dashboard.models import CpuData, InferenceData, MemoryData
 
-    for model, path in ((MemoryData, "/api/v1/memory"), (InferenceData, "/api/v1/inference")):
+    for model, path in ((MemoryData, "/api/v1/memory"), (InferenceData, "/api/v1/inference"),
+                        (CpuData, "/api/v1/cpu")):
         data_schema = response_schema(path)["properties"]["data"]
         if "oneOf" in data_schema:  # data is `oneOf: [<Data>, null]`
             data_schema = next(s for s in data_schema["oneOf"] if s.get("type") == "object")

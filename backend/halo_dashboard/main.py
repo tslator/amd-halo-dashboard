@@ -27,11 +27,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .collectors.base import Collector, utc_now_iso
+from .collectors.cpu import CpuCollector
 from .collectors.inference import InferenceCollector
 from .collectors.memory import MemoryCollector
 from .config import Settings
 from .log import configure_logging, get_logger
 from .models import (
+    CpuHistoryResult,
+    CpuResult,
     HealthResponse,
     InferenceHistoryResult,
     InferenceResult,
@@ -89,6 +92,7 @@ def create_app(
         app.state.collectors = list(collectors) if collectors is not None else [
             MemoryCollector(),
             InferenceCollector(settings.halogen_base_url),
+            CpuCollector(),
         ]
         sampler = Sampler(app.state.collectors, app.state.store,
                           interval_s=settings.sample_interval_s,
@@ -173,6 +177,10 @@ def create_app(
     def get_inference() -> dict[str, Any]:
         return latest("inference")
 
+    @app.get("/api/v1/cpu", response_model=CpuResult)
+    def get_cpu() -> dict[str, Any]:
+        return latest("cpu")
+
     def history_result(source: str, window: str) -> dict[str, Any]:
         """Shared body of both history routes: envelope + window + points.
 
@@ -192,6 +200,10 @@ def create_app(
     @app.get("/api/v1/inference/history", response_model=InferenceHistoryResult)
     def get_inference_history(window: Window = "1h") -> dict[str, Any]:
         return history_result("inference", window)
+
+    @app.get("/api/v1/cpu/history", response_model=CpuHistoryResult)
+    def get_cpu_history(window: Window = "1h") -> dict[str, Any]:
+        return history_result("cpu", window)
 
     return app
 

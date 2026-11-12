@@ -47,6 +47,10 @@ const fmtNum = (n, digits = 1) =>
 
 const fmtInt = (n) => (n == null || !Number.isFinite(n) ? '—' : Math.round(n).toLocaleString());
 
+/** Percentage already in 0–100 units (CPU collector convention). */
+const fmtPct = (n, digits = 1) =>
+  n == null || !Number.isFinite(n) ? '—' : `${n.toFixed(digits)}%`;
+
 /** DRAM bandwidth counter (MB/s, decimal — matches the SMU unit). */
 const fmtMBs = (n) => (n == null || !Number.isFinite(n) ? '—' : `${fmtNum(n, 0)} MB/s`);
 
@@ -96,6 +100,11 @@ const panels = {
     render: () => renderMemoryData(),
     historyNote: $('mem-history-note'),
   },
+  cpu: {
+    panel: $('cpu-panel'), banner: $('cpu-banner'), updated: $('cpu-updated'),
+    render: () => renderCpuData(),
+    historyNote: $('cpu-history-note'),
+  },
   inference: {
     panel: $('inference-panel'), banner: $('inference-banner'), updated: $('inference-updated'),
     render: () => renderInferenceData(),
@@ -104,7 +113,7 @@ const panels = {
 };
 
 // Last raw payloads, kept so panels can re-render without refetching.
-const latest = { memory: null, inference: null };
+const latest = { memory: null, cpu: null, inference: null };
 
 function setBanner(p, kind, text) {
   if (kind === 'ok') {
@@ -170,7 +179,7 @@ async function loadHistory(name) {
   }
 }
 
-// ── Window selector (shared by both history charts) ────────────────────────
+// ── Window selector (shared by all history charts) ─────────────────────────
 let currentWindow = '1h';
 
 function initWindowSelector() {
@@ -181,6 +190,7 @@ function initWindowSelector() {
     currentWindow = btn.dataset.window;
     for (const b of sel.querySelectorAll('button')) b.classList.toggle('active', b === btn);
     loadHistory('memory');
+    loadHistory('cpu');
     loadHistory('inference');
   });
 }
@@ -220,6 +230,7 @@ function baseOptions(scales, tooltipLabel) {
 }
 
 let memChart = null;
+let cpuChart = null;
 let infChart = null;
 
 function initCharts() {
@@ -246,6 +257,27 @@ function initCharts() {
       (ctx) => (ctx.dataset.yAxisID === 'y1'
         ? `${ctx.dataset.label}: ${fmtMBs(ctx.parsed.y)}`
         : `${ctx.dataset.label}: ${fmtBytes(ctx.parsed.y)}`),
+    ),
+  });
+
+  cpuChart = new Chart($('cpu-chart'), {
+    type: 'line',
+    data: {
+      labels: [],
+      datasets: [
+        // Max first: fill '+1' shades the band down to the Min dataset below it.
+        { label: 'Core max', data: [], ...lineStyle('#e05d6f'), fill: '+1',
+          backgroundColor: 'rgba(224, 93, 111, 0.15)', borderWidth: 1 },
+        { label: 'Core min', data: [], ...lineStyle('#8b98a8'), borderWidth: 1 },
+        { label: 'Core avg', data: [], ...lineStyle('#4da3ff') },
+        { label: 'Total', data: [], ...lineStyle('#e0a63d') },
+      ],
+    },
+    options: baseOptions(
+      {
+        y: { min: 0, max: 100, ticks: { callback: (v) => `${v}%` } },
+      },
+      (ctx) => `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y, 1)} %`,
     ),
   });
 
@@ -276,7 +308,7 @@ function initCharts() {
 }
 
 function updateHistoryChart(name, result) {
-  const chart = name === 'memory' ? memChart : infChart;
+  const chart = { memory: memChart, cpu: cpuChart, inference: infChart }[name];
   const pts = result.points;
   chart.data.labels = pts.map((pt) => chartLabel(pt.t, result.window));
   if (name === 'memory') {
@@ -285,6 +317,11 @@ function updateHistoryChart(name, result) {
     chart.data.datasets[2].data = pts.map((pt) => pt.gtt_used_bytes ?? null);
     chart.data.datasets[3].data = pts.map((pt) => pt.dram_read_mb_per_s ?? null);
     chart.data.datasets[4].data = pts.map((pt) => pt.dram_write_mb_per_s ?? null);
+  } else if (name === 'cpu') {
+    chart.data.datasets[0].data = pts.map((pt) => pt.core_max_pct ?? null);
+    chart.data.datasets[1].data = pts.map((pt) => pt.core_min_pct ?? null);
+    chart.data.datasets[2].data = pts.map((pt) => pt.core_avg_pct ?? null);
+    chart.data.datasets[3].data = pts.map((pt) => pt.total_pct ?? null);
   } else {
     chart.data.datasets[0].data = pts.map((pt) => pt.prompt_tokens_per_s ?? null);
     chart.data.datasets[1].data = pts.map((pt) => pt.generated_tokens_per_s ?? null);
@@ -355,6 +392,57 @@ function renderMemoryData() {
     : `${fmtMBs(d.dram_read_mb_per_s)} / ${fmtMBs(d.dram_write_mb_per_s)}`;
 }
 
+// CPU panel (bead ahd-kx5.5): total-usage gauge, per-core strip, loadavg /
+// split / frequency tiles. Nulls (collector warm-up tick) render as em-dashes.
+function renderCpuData() {
+  const d = latest.cpu;
+  if (!d) return;
+
+  const pct = Number.isFinite(d.total_pct) ? d.total_pct : null;
+  const fill = $('cpu-gauge-fill');
+  fill.style.width = pct == null ? '0%' : `${Math.min(100, pct).toFixed(1)}%`;
+  fill.classList.toggle('warn', pct != null && pct >= 70 && pct < 85);
+  fill.classList.toggle('bad', pct != null && pct >= 85);
+  $('cpu-pct').textContent = pct == null ? '—' : `${pct.toFixed(1)}%`;
+  $('cpu-sub').textContent = Number.isFinite(d.core_count)
+    ? `${d.core_count} cores · avg ${fmtPct(d.core_avg_pct)} · ` +
+      `min ${fmtPct(d.core_min_pct)} / max ${fmtPct(d.core_max_pct)}`
+    : '—';
+
+  $('cpu-load').textContent =
+    `${fmtNum(d.loadavg_1m, 2)} / ${fmtNum(d.loadavg_5m, 2)} / ${fmtNum(d.loadavg_15m, 2)}`;
+  $('cpu-split').textContent =
+    `${fmtPct(d.user_pct)} / ${fmtPct(d.system_pct)} / ${fmtPct(d.iowait_pct)}`;
+  $('cpu-steal').textContent = fmtPct(d.steal_pct);
+  $('cpu-freq').textContent = d.freq_avg_mhz == null && d.freq_max_mhz == null
+    ? '—'
+    : `${fmtNum(d.freq_avg_mhz, 0)} / ${fmtNum(d.freq_max_mhz, 0)} MHz`;
+
+  // Per-core bars: rebuild the strip only when the core count changes,
+  // then update each bar's inline width and warn/bad colour class.
+  const strip = $('cpu-strip');
+  const cores = Array.isArray(d.per_core_pct) ? d.per_core_pct : [];
+  if (strip.children.length !== cores.length) {
+    strip.textContent = '';
+    for (let i = 0; i < cores.length; i += 1) {
+      const bar = document.createElement('div');
+      bar.className = 'core-bar';
+      const barFill = document.createElement('div');
+      barFill.className = 'core-bar-fill';
+      bar.appendChild(barFill);
+      strip.appendChild(bar);
+    }
+  }
+  cores.forEach((v, i) => {
+    const has = Number.isFinite(v);
+    const barFill = strip.children[i].firstChild;
+    barFill.style.width = has ? `${Math.min(100, Math.max(0, v)).toFixed(1)}%` : '0%';
+    barFill.classList.toggle('warn', has && v >= 70 && v < 85);
+    barFill.classList.toggle('bad', has && v >= 85);
+    strip.children[i].title = `core ${i}: ${fmtPct(v)}`;
+  });
+}
+
 // Inference panel (bead ahd-9a7): status tile, throughput tiles, KV cache.
 function renderInferenceData() {
   const d = latest.inference;
@@ -396,12 +484,12 @@ function renderInferenceData() {
 
 // ── Polling loops (self-scheduling: no overlap if a request hangs) ─────────
 async function snapshotLoop() {
-  await Promise.allSettled([loadSnapshot('memory'), loadSnapshot('inference')]);
+  await Promise.allSettled([loadSnapshot('memory'), loadSnapshot('cpu'), loadSnapshot('inference')]);
   setTimeout(snapshotLoop, SNAPSHOT_MS);
 }
 
 async function historyLoop() {
-  await Promise.allSettled([loadHistory('memory'), loadHistory('inference')]);
+  await Promise.allSettled([loadHistory('memory'), loadHistory('cpu'), loadHistory('inference')]);
   setTimeout(historyLoop, HISTORY_MS);
 }
 

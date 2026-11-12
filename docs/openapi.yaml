@@ -82,6 +82,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/InferenceResult"
 
+  /api/v1/cpu:
+    get:
+      operationId: getCpu
+      summary: Latest CPU utilisation snapshot
+      description: |
+        Sources (bead ahd-kx5.1): `/proc/stat` aggregate + per-core
+        counters (utilisation is a delta between sampler ticks, so all
+        `*_pct` fields are `null` on the first poll after start or a
+        core-count change — a valid warm-up state, not an error);
+        `/proc/loadavg` for the run-queue averages; per-core
+        `scaling_cur_freq` for frequencies. Loadavg and cpufreq are
+        best-effort (null when unreadable) and never degrade the source.
+        Only a `/proc/stat` failure serves last good value with
+        `stale: true`, `ok: false`.
+      responses:
+        "200":
+          description: CPU snapshot (possibly stale/degraded).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CpuResult"
+
   /api/v1/memory/history:
     get:
       operationId: getMemoryHistory
@@ -114,6 +136,22 @@ paths:
         "422":
           description: Invalid `window` value.
 
+  /api/v1/cpu/history:
+    get:
+      operationId: getCpuHistory
+      summary: CPU history over a bounded window
+      parameters:
+        - $ref: "#/components/schemas/WindowParam"
+      responses:
+        "200":
+          description: Downsampled CPU history points (newest last).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CpuHistoryResult"
+        "422":
+          description: Invalid `window` value.
+
 components:
   schemas:
     WindowParam:
@@ -139,7 +177,7 @@ components:
       properties:
         source:
           type: string
-          enum: [memory, inference]
+          enum: [memory, inference, cpu]
         ok:
           type: boolean
         stale:
@@ -278,6 +316,68 @@ components:
           type: ["integer", "null"]
           description: halogen:cache_bytes (live prompt cache).
 
+    CpuData:
+      type: object
+      description: >
+        CPU utilisation snapshot. Percentages are 0–100, computed over the
+        counter delta between sampler ticks; all `*_pct` fields are null
+        until the collector has a baseline (first poll after start or a
+        core-count change), never an error.
+      additionalProperties: false
+      properties:
+        core_count:
+          type: ["integer", "null"]
+          description: Number of online CPU cores sampled.
+        total_pct:
+          type: ["number", "null"]
+          description: Aggregate busy percentage across all cores.
+        core_avg_pct:
+          type: ["number", "null"]
+          description: Mean per-core busy percentage.
+        core_min_pct:
+          type: ["number", "null"]
+          description: Least-busy core percentage.
+        core_max_pct:
+          type: ["number", "null"]
+          description: Busiest core percentage.
+        user_pct:
+          type: ["number", "null"]
+          description: user + nice share of the aggregate tick delta.
+        system_pct:
+          type: ["number", "null"]
+          description: system + irq + softirq share of the delta.
+        iowait_pct:
+          type: ["number", "null"]
+          description: iowait share of the delta (idle-with-IO-pending).
+        steal_pct:
+          type: ["number", "null"]
+          description: steal share of the delta (time stolen by the hypervisor).
+        loadavg_1m:
+          type: ["number", "null"]
+          description: /proc/loadavg 1-minute run-queue average.
+        loadavg_5m:
+          type: ["number", "null"]
+          description: /proc/loadavg 5-minute average.
+        loadavg_15m:
+          type: ["number", "null"]
+          description: /proc/loadavg 15-minute average.
+        freq_avg_mhz:
+          type: ["number", "null"]
+          description: Mean per-core scaling_cur_freq (MHz). Null when no cpufreq sysfs.
+        freq_max_mhz:
+          type: ["number", "null"]
+          description: Highest per-core scaling_cur_freq (MHz).
+        freq_min_mhz:
+          type: ["number", "null"]
+          description: Lowest per-core scaling_cur_freq (MHz).
+        per_core_pct:
+          type: ["array", "null"]
+          description: >
+            Busy percentage per core (index = core number). Null until a
+            baseline exists.
+          items:
+            type: number
+
     MemoryResult:
       allOf:
         - $ref: "#/components/schemas/SourceStatus"
@@ -300,6 +400,19 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/InferenceData"
                 - type: "null"
+
+    CpuResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          properties:
+            data:
+              oneOf:
+                - $ref: "#/components/schemas/CpuData"
+                - type: "null"
+              description: >
+                Null only if the collector has *never* succeeded; otherwise
+                the last good value (with stale:true on failure).
 
     MemoryHistoryPoint:
       type: object
@@ -339,6 +452,23 @@ components:
         in_flight:
           type: ["integer", "null"]
 
+    CpuHistoryPoint:
+      type: object
+      additionalProperties: false
+      required: [t]
+      properties:
+        t:
+          type: string
+          format: date-time
+        total_pct:
+          type: ["number", "null"]
+        core_avg_pct:
+          type: ["number", "null"]
+        core_min_pct:
+          type: ["number", "null"]
+        core_max_pct:
+          type: ["number", "null"]
+
     MemoryHistoryResult:
       allOf:
         - $ref: "#/components/schemas/SourceStatus"
@@ -372,6 +502,23 @@ components:
               description: Chronological (oldest first).
               items:
                 $ref: "#/components/schemas/InferenceHistoryPoint"
+
+    CpuHistoryResult:
+      allOf:
+        - $ref: "#/components/schemas/SourceStatus"
+        - type: object
+          required: [window, points]
+          properties:
+            source:
+              const: cpu
+            window:
+              type: string
+              enum: [1h, 6h, 24h, 7d]
+            points:
+              type: array
+              description: Chronological (oldest first).
+              items:
+                $ref: "#/components/schemas/CpuHistoryPoint"
 
     HealthResponse:
       type: object
@@ -413,7 +560,7 @@ components:
             properties:
               source:
                 type: string
-                enum: [memory, inference]
+                enum: [memory, inference, cpu]
               ok:
                 type: boolean
               stale:

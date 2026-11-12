@@ -39,6 +39,14 @@ INF_DATA = {
     "kv_cache_total_tokens": 524288, "kv_cache_usage_ratio": 0.93,
     "prompt_cache_bytes": 3258910256,
 }
+CPU_DATA = {
+    "core_count": 8,
+    "total_pct": 12.5, "core_avg_pct": 12.5, "core_min_pct": 0.0, "core_max_pct": 41.2,
+    "user_pct": 8.1, "system_pct": 3.4, "iowait_pct": 0.6, "steal_pct": 0.4,
+    "loadavg_1m": 1.25, "loadavg_5m": 1.1, "loadavg_15m": 0.95,
+    "freq_avg_mhz": 2750.0, "freq_max_mhz": 4100.0, "freq_min_mhz": 1500.0,
+    "per_core_pct": [10.0, 41.2, 0.0, 12.5, 8.0, 15.3, 5.5, 7.5],
+}
 
 
 class FakeCollector:
@@ -64,7 +72,8 @@ class FakeCollector:
                 "timestamp": ts, "data": None}
 
 
-def make_client(tmp_path, mem_mode="ok", inf_mode="ok", store=None) -> TestClient:
+def make_client(tmp_path, mem_mode="ok", inf_mode="ok", cpu_mode="ok",
+                store=None) -> TestClient:
     store = store or HistoryStore(tmp_path / "test.db")
     app = create_app(
         settings=Settings(db_path=str(tmp_path / "test.db"), sample_interval_s=3600),
@@ -72,6 +81,7 @@ def make_client(tmp_path, mem_mode="ok", inf_mode="ok", store=None) -> TestClien
         collectors=[
             FakeCollector("memory", mem_mode, MEM_DATA if mem_mode != "never" else None),
             FakeCollector("inference", inf_mode, INF_DATA if inf_mode != "never" else None),
+            FakeCollector("cpu", cpu_mode, CPU_DATA if cpu_mode != "never" else None),
         ],
     )
     return TestClient(app)
@@ -100,7 +110,7 @@ def test_health_ok(tmp_path):
         assert body["sampler"]["ticks"] >= 1
         assert body["sampler"]["errors"] == 0
         assert body["sampler"]["last_tick_age_s"] is not None
-        assert [s["source"] for s in body["sources"]] == ["memory", "inference"]
+        assert [s["source"] for s in body["sources"]] == ["memory", "inference", "cpu"]
         for s in body["sources"]:
             assert set(s) == {"source", "ok", "stale", "error", "age_s", "consecutive_failures"}
             assert s["ok"] is True and s["stale"] is False
@@ -166,6 +176,30 @@ def test_inference_snapshot_shape(tmp_path):
             assert data[field] is None or isinstance(data[field], (int, float)), field
 
 
+def test_cpu_snapshot_shape(tmp_path):
+    with make_client(tmp_path) as client:
+        body = client.get("/api/v1/cpu").json()
+        check_envelope(body, "cpu")
+        assert body["ok"] is True and body["stale"] is False
+        data = body["data"]
+        assert set(data) == {
+            "core_count", "total_pct", "core_avg_pct", "core_min_pct", "core_max_pct",
+            "user_pct", "system_pct", "iowait_pct", "steal_pct",
+            "loadavg_1m", "loadavg_5m", "loadavg_15m",
+            "freq_avg_mhz", "freq_max_mhz", "freq_min_mhz", "per_core_pct",
+        }
+        assert isinstance(data["core_count"], int)
+        for field in ("total_pct", "core_avg_pct", "core_min_pct", "core_max_pct",
+                      "user_pct", "system_pct", "iowait_pct", "steal_pct",
+                      "loadavg_1m", "loadavg_5m", "loadavg_15m",
+                      "freq_avg_mhz", "freq_max_mhz", "freq_min_mhz"):
+            assert data[field] is None or isinstance(data[field], (int, float)), field
+        assert data["per_core_pct"] is None or (
+            isinstance(data["per_core_pct"], list)
+            and len(data["per_core_pct"]) == data["core_count"]
+        )
+
+
 def test_degraded_serves_last_good_with_http_200(tmp_path):
     """Decision 5.4: degradation lives in the body; HTTP stays 200."""
     with make_client(tmp_path, mem_mode="stale", inf_mode="stale") as client:
@@ -212,6 +246,10 @@ def seed_store(tmp_path) -> HistoryStore:
             "prompt_tokens_per_s": 100.0 + i, "generated_tokens_per_s": 50.0,
             "kv_cache_usage_ratio": 0.5, "in_flight": 1,
         })
+        store.insert("cpu", base + i * 5, {
+            "total_pct": 10.0 + i, "core_avg_pct": 10.0 + i,
+            "core_min_pct": 0.0, "core_max_pct": 40.0 + i,
+        })
     # a few fresh samples inside the last hour
     for i in range(5):
         store.insert("memory", now - i * 5, {"used_bytes": 41_000_000_000,
@@ -220,6 +258,8 @@ def seed_store(tmp_path) -> HistoryStore:
                                                 "generated_tokens_per_s": 60.0,
                                                 "kv_cache_usage_ratio": 0.6,
                                                 "in_flight": 0})
+        store.insert("cpu", now - i * 5, {"total_pct": 20.0, "core_avg_pct": 20.0,
+                                          "core_min_pct": 1.0, "core_max_pct": 55.0})
     return store
 
 
@@ -259,12 +299,34 @@ def test_inference_history_shape(tmp_path):
             assert p["in_flight"] is None or isinstance(p["in_flight"], int)
 
 
+def test_cpu_history_shape(tmp_path):
+    store = seed_store(tmp_path)
+    with make_client(tmp_path, store=store) as client:
+        body = client.get("/api/v1/cpu/history", params={"window": "6h"}).json()
+        check_envelope(body, "cpu")
+        assert body["window"] == "6h"
+        points = body["points"]
+        assert len(points) > 0
+        # chronological (oldest first)
+        assert [p["t"] for p in points] == sorted(p["t"] for p in points)
+        # same seeding as memory: 8 one-minute buckets + 5 fresh + 1 from
+        # the app's first collection
+        assert len(points) == 8 + 5 + 1
+        for p in points:
+            assert set(p) == {"t", "total_pct", "core_avg_pct",
+                              "core_min_pct", "core_max_pct"}
+            assert p["t"].endswith("Z")
+            for field in ("total_pct", "core_avg_pct", "core_min_pct", "core_max_pct"):
+                assert p[field] is None or isinstance(p[field], float), field
+
+
 def test_history_window_default_and_all_values(tmp_path):
     store = seed_store(tmp_path)
     with make_client(tmp_path, store=store) as client:
         assert client.get("/api/v1/memory/history").json()["window"] == "1h"
         for window in ("1h", "6h", "24h", "7d"):
-            for path in ("/api/v1/memory/history", "/api/v1/inference/history"):
+            for path in ("/api/v1/memory/history", "/api/v1/inference/history",
+                         "/api/v1/cpu/history"):
                 resp = client.get(path, params={"window": window})
                 assert resp.status_code == 200, (path, window)
                 assert resp.json()["window"] == window
@@ -272,7 +334,8 @@ def test_history_window_default_and_all_values(tmp_path):
 
 def test_history_bad_window_is_422(tmp_path):
     with make_client(tmp_path) as client:
-        for path in ("/api/v1/memory/history", "/api/v1/inference/history"):
+        for path in ("/api/v1/memory/history", "/api/v1/inference/history",
+                     "/api/v1/cpu/history"):
             assert client.get(path, params={"window": "bad"}).status_code == 422
 
 

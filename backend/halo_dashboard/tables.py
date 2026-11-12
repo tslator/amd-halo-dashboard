@@ -59,6 +59,18 @@ class MemorySample(Sample, table=True):
     dram_write_mb_per_s: int | None = None
 
 
+class CpuSample(Sample, table=True):
+    """CPU utilisation sample; field names mirror the cpu collector payload."""
+
+    __tablename__ = "cpu_sample"
+    __table_args__ = (Index("idx_cpu_sample_t", "t"),)
+
+    total_pct: float | None = None
+    core_avg_pct: float | None = None
+    core_min_pct: float | None = None
+    core_max_pct: float | None = None
+
+
 class InferenceSample(Sample, table=True):
     """Halogen runtime sample; field names mirror the spike-2 series."""
 
@@ -156,6 +168,13 @@ SOURCES: dict[str, SourceSpec] = {
         history=(
             "prompt_tokens_per_s", "generated_tokens_per_s",
             "kv_cache_usage_ratio", "in_flight",
+        ),
+    ),
+    "cpu": SourceSpec(
+        name="cpu",
+        model=CpuSample,
+        history=(
+            "total_pct", "core_avg_pct", "core_min_pct", "core_max_pct",
         ),
     ),
 }

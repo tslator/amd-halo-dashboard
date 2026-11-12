@@ -121,6 +121,51 @@ class InferenceHistoryResult(SourceStatus):
     points: list[InferenceHistoryPoint]
 
 
+# -- cpu ----------------------------------------------------------------------
+
+
+class CpuData(_StrictPayload):
+    """CPU utilisation snapshot; percentages are 0–100 over the tick delta.
+
+    All ``*_pct`` fields are null until the collector has a baseline
+    (first poll after start or a core-count change), never an error.
+    """
+
+    core_count: int | None = None
+    total_pct: float | None = None
+    core_avg_pct: float | None = None
+    core_min_pct: float | None = None
+    core_max_pct: float | None = None
+    user_pct: float | None = None
+    system_pct: float | None = None
+    iowait_pct: float | None = None
+    steal_pct: float | None = None
+    loadavg_1m: float | None = None
+    loadavg_5m: float | None = None
+    loadavg_15m: float | None = None
+    freq_avg_mhz: float | None = None
+    freq_max_mhz: float | None = None
+    freq_min_mhz: float | None = None
+    per_core_pct: list[float] | None = None
+
+
+class CpuResult(SourceStatus):
+    data: CpuData | None = None
+
+
+class CpuHistoryPoint(_StrictPayload):
+    t: str
+    total_pct: float | None = None
+    core_avg_pct: float | None = None
+    core_min_pct: float | None = None
+    core_max_pct: float | None = None
+
+
+class CpuHistoryResult(SourceStatus):
+    window: str
+    points: list[CpuHistoryPoint]
+
+
 # -- health -----------------------------------------------------------------
 
 

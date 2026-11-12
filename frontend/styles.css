@@ -114,6 +114,24 @@ body {
 .gauge-pct { font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .gauge-sub { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
 
+/* ── CPU per-core strip (ahd-kx5.5) ──────────────────────────────── */
+/* Flex row of thin bars, one per core; fill width set inline by app.js,
+   colour scale mirrors the gauge warn/bad thresholds. */
+.core-strip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: .6rem; }
+.core-bar {
+  flex: 1 1 42px; min-width: 24px;
+  height: 10px; border-radius: 5px;
+  background: #0a0e14; border: 1px solid var(--panel-edge);
+  overflow: hidden;
+}
+.core-bar-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, #2f8f6b, #3fb97f);
+  transition: width .6s ease, background .6s ease;
+}
+.core-bar-fill.warn { background: linear-gradient(90deg, #b0742a, #e0a63d); }
+.core-bar-fill.bad { background: linear-gradient(90deg, #a03e3e, #e05d5d); }
+
 /* ── Key/value lists ─────────────────────────────────────────────── */
 .kv { display: grid; grid-template-columns: auto auto; gap: .12rem .8rem; margin: 0; font-size: .8rem; }
 .kv dt { color: var(--muted); white-space: nowrap; }
