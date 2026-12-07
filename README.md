@@ -11,10 +11,9 @@ Halogen poll per sampling tick.
 
 ## Screenshot
 
-<!-- TODO: replace with a live capture of the dashboard (all six panels,
-     1h window). Suggested path: docs/screenshot.png, ~1600px wide. -->
+Live capture of the dashboard — all six panels, 1 h window.
 
-![AMD Halo Dashboard](docs/screenshot.png)
+![AMD Halo Dashboard](docs/screenshots/all.png)
 
 ## What it shows
 
@@ -29,6 +28,34 @@ Halogen poll per sampling tick.
 
 Each panel shows a live gauge plus a history chart with 1h / 6h / 24h / 7d
 windows (older points are downsampled to per-minute means).
+
+### Panels
+
+**Memory** — unified-memory used/total, model allocation, GTT footprint,
+DRAM bandwidth.
+
+![Memory panel](docs/screenshots/memory.png)
+
+**Inference** — model status, tokens/sec throughput, KV-cache usage, queue
+depth.
+
+![Inference panel](docs/screenshots/inference.png)
+
+**CPU** — aggregate + per-core utilization, load average, core frequencies.
+
+![CPU panel](docs/screenshots/cpu.png)
+
+**Temperature** — CPU package, GPU edge, and SSD temperatures.
+
+![Temperature panel](docs/screenshots/temperature.png)
+
+**Power** — SoC package power draw.
+
+![Power panel](docs/screenshots/power.png)
+
+**Disk** — drive inventory, mount usage, IOPS / throughput / utilization.
+
+![Disk panel](docs/screenshots/disk.png)
 
 ## Architecture
 
