@@ -28,6 +28,8 @@ class El {
     this.style = {};
     this.dataset = {};
     this.children = [];
+    this.parent = null;
+    this.attributes = {};
     this._text = '';
     this._classes = new Set();
     const classes = this._classes;
@@ -51,15 +53,28 @@ class El {
   get firstChild() { return this.children[0] ?? null; }
 
   addEventListener() {}
-  appendChild(child) { this.children.push(child); return child; }
+  removeEventListener() {}
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  appendChild(child) {
+    // DOM semantics: appending a node that already has a parent moves it,
+    // even when the parent is the same element.
+    if (child.parent) {
+      child.parent.children = child.parent.children.filter((c) => c !== child);
+    }
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
   querySelectorAll() { return []; }
   removeAttribute() {}
 }
 
-function makeContext() {
+function makeContext(seed = {}) {
   const els = new Map();
   const fetchCalls = [];
   const responses = new Map(); // url -> payload (or Error to reject)
+  const storage = new Map();   // localStorage backing (ahd-4g6)
+  if (seed.layout) storage.set('halo-dashboard-layout', seed.layout);
 
   class ChartStub {
     constructor(el, cfg) {
@@ -98,6 +113,12 @@ function makeContext() {
     AbortController,
     structuredClone,
     console,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => { storage.set(k, String(v)); },
+      removeItem: (k) => { storage.delete(k); },
+    },
+    storage,
     // Timers are inert: the watchdog/loops must not fire during a test.
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -432,6 +453,120 @@ test('disk snapshot route is plain /disk (no route override)', async () => {
   ctx.responses.set('/api/v1/disk', envelope('disk', { disks: [] }));
   await ctx.loadSnapshot('disk');
   assert.ok(ctx.fetchCalls.includes('/api/v1/disk'), ctx.fetchCalls.join(','));
+});
+
+// ── Panel layout (ahd-4g6) ────────────────────────────────────────────────────
+
+const DEFAULT_ORDER = ['memory', 'cpu', 'temperature', 'power', 'disk', 'inference'];
+const PANEL_DOM_IDS = {
+  memory: 'memory-panel', cpu: 'cpu-panel', temperature: 'temp-panel',
+  power: 'power-panel', disk: 'disk-panel', inference: 'inference-panel',
+};
+
+test('parseLayout validates and repairs persisted state', () => {
+  const ctx = makeContext();
+  // Arrays returned from the vm context have a foreign prototype: copy them
+  // into this realm before strict deepEqual.
+  const d = ctx.parseLayout(null);
+  assert.deepEqual([...d.order], DEFAULT_ORDER);
+  assert.deepEqual({ ...d.sizes }, {});
+
+  const fixed = ctx.parseLayout(JSON.stringify({
+    order: ['disk', 'bogus', 'disk', 'memory'],
+    sizes: {
+      memory: { span: 2, chartH: 5000 },
+      cpu: { span: 1, chartH: -50 },
+      ghost: { span: 2 },
+    },
+  }));
+  assert.deepEqual([...fixed.order], ['disk', 'memory', 'cpu', 'temperature', 'power', 'inference']);
+  assert.deepEqual({ ...fixed.sizes.memory }, { span: 2, chartH: 900 }); // chartH clamped
+  assert.deepEqual({ ...fixed.sizes.cpu }, { chartH: 120 });             // span 1 dropped, chartH clamped
+  assert.equal(fixed.sizes.ghost, undefined);                            // unknown panel dropped
+  assert.equal(ctx.parseLayout('{not json').order.length, 6);            // malformed -> default
+});
+
+test('boot applies the default layout: order, no spans, 240px charts', () => {
+  const ctx = makeContext();
+  const grid = ctx.el('grid');
+  assert.deepEqual(grid.children.map((c) => c.id), DEFAULT_ORDER.map((n) => PANEL_DOM_IDS[n]));
+  assert.equal(ctx.el('mem-chart-box').style.height, '240px');
+  assert.equal(ctx.el('memory-panel').classList.contains('span-2'), false);
+});
+
+test('boot restores a saved layout from localStorage', () => {
+  const ctx = makeContext({
+    layout: JSON.stringify({
+      order: ['inference', 'memory', 'cpu', 'temperature', 'power', 'disk'],
+      sizes: { inference: { span: 2, chartH: 400 } },
+    }),
+  });
+  assert.equal(ctx.el('grid').children[0].id, 'inference-panel');
+  assert.equal(ctx.el('inference-panel').classList.contains('span-2'), true);
+  assert.equal(ctx.el('inf-chart-box').style.height, '400px');
+});
+
+test('span toggle, chart height and reset round-trip through localStorage', () => {
+  const ctx = makeContext();
+  ctx.setPanelSpan('memory');
+  assert.equal(ctx.el('memory-panel').classList.contains('span-2'), true);
+  let saved = JSON.parse(ctx.storage.get('halo-dashboard-layout'));
+  assert.equal(saved.sizes.memory.span, 2);
+
+  ctx.setChartHeight('memory', 320);
+  assert.equal(ctx.el('mem-chart-box').style.height, '320px');
+  saved = JSON.parse(ctx.storage.get('halo-dashboard-layout'));
+  assert.deepEqual(saved.sizes.memory, { span: 2, chartH: 320 });
+
+  ctx.setPanelSpan('memory'); // back to half width: span key removed, height kept
+  assert.equal(ctx.el('memory-panel').classList.contains('span-2'), false);
+  saved = JSON.parse(ctx.storage.get('halo-dashboard-layout'));
+  assert.deepEqual(saved.sizes.memory, { chartH: 320 });
+
+  ctx.resetLayout();
+  assert.equal(ctx.storage.has('halo-dashboard-layout'), false);
+  assert.equal(ctx.el('mem-chart-box').style.height, '240px');
+  assert.equal(ctx.el('grid').children[0].id, 'memory-panel');
+});
+
+test('nudgePanel (keyboard move) reorders and persists, clamped at the edges', () => {
+  const ctx = makeContext();
+  ctx.nudgePanel('inference', -1);
+  const ids = ctx.el('grid').children.map((c) => c.id);
+  assert.deepEqual(ids, ['memory-panel', 'cpu-panel', 'temp-panel', 'power-panel',
+    'inference-panel', 'disk-panel']);
+  const saved = JSON.parse(ctx.storage.get('halo-dashboard-layout'));
+  assert.deepEqual(saved.order, ['memory', 'cpu', 'temperature', 'power', 'inference', 'disk']);
+
+  ctx.nudgePanel('memory', 1);
+  assert.equal(ctx.el('grid').children[0].id, 'cpu-panel');
+  ctx.nudgePanel('inference', -9); // out of range: no change
+  assert.equal(ctx.el('grid').children[0].id, 'cpu-panel');
+});
+
+test('placePanel (drag-drop move) inserts before or after the target', () => {
+  const ctx = makeContext();
+  ctx.placePanel('disk', 'memory', true);
+  assert.equal(ctx.el('grid').children[0].id, 'disk-panel');
+
+  ctx.placePanel('disk', 'power', false);
+  const ids = ctx.el('grid').children.map((c) => c.id);
+  assert.equal(ids.indexOf('disk-panel'), ids.indexOf('power-panel') + 1);
+  const saved = JSON.parse(ctx.storage.get('halo-dashboard-layout'));
+  assert.equal(saved.order.indexOf('disk'), saved.order.indexOf('power') + 1);
+});
+
+test('layout controls are built into every panel head and body', () => {
+  const ctx = makeContext();
+  for (const name of DEFAULT_ORDER) {
+    const head = ctx.el(PANEL_DOM_IDS[name].replace('-panel', '-head'));
+    const tools = head.children.find((c) => c.classList.contains('panel-tools'));
+    assert.ok(tools, `${name}: panel-tools appended to head`);
+    assert.ok(tools.children.some((c) => c.classList.contains('grip')), `${name}: grip`);
+    assert.ok(tools.children.some((c) => c.classList.contains('span-toggle')), `${name}: span toggle`);
+    const panel = ctx.el(PANEL_DOM_IDS[name]);
+    assert.ok(panel.children.some((c) => c.classList.contains('chart-resize')), `${name}: resize handle`);
+  }
 });
 
 // ── helpers ───────────────────────────────────────────────────────────────────
