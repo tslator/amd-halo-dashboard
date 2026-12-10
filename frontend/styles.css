@@ -73,7 +73,7 @@ body {
 .panel.dim .panel-body { opacity: .45; transition: opacity .3s; }
 
 .panel-head {
-  display: flex; align-items: baseline; justify-content: space-between;
+  display: flex; align-items: baseline;
   gap: .5rem; margin-bottom: .5rem;
 }
 .panel-head h2 { font-size: .95rem; margin: 0; font-weight: 600; }
@@ -82,7 +82,7 @@ body {
   border: 1px solid var(--panel-edge); border-radius: 999px; padding: .05rem .5rem;
   margin-left: .3rem; vertical-align: 1px;
 }
-.last-updated { color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; }
+.last-updated { color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; margin-left: auto; }
 
 /* ── Status banners (stale / offline) ────────────────────────────── */
 .banner {
@@ -224,3 +224,41 @@ body {
 .chart-box { position: relative; height: 240px; margin-top: .4rem; }
 .chart-note { color: var(--muted); font-size: .7rem; text-align: right; min-height: 1em; margin-top: .2rem; }
 .chart-note.error { color: var(--bad); }
+
+/* ── Panel layout controls (ahd-4g6) ─────────────────────────────── */
+/* Order/span/height state is browser-local (localStorage); controls are
+   built in JS. Full-width panels span both grid columns. */
+.panel.span-2 { grid-column: 1 / -1; }
+
+.panel-tools { display: inline-flex; align-items: center; gap: .2rem; flex: none; }
+.panel-tools button {
+  background: transparent; border: 1px solid transparent; border-radius: 5px;
+  color: var(--muted); font: inherit; font-size: .9rem; line-height: 1;
+  padding: .1rem .4rem; cursor: pointer;
+}
+.panel-tools button:hover { color: var(--text); border-color: var(--panel-edge); }
+.grip { cursor: grab; }
+.grip:active { cursor: grabbing; }
+.panel.dragging { opacity: .4; }
+.panel.drop-target { outline: 2px dashed var(--accent); outline-offset: 3px; }
+
+/* Drag handle under each chart: sets .chart-box height (120–900 px). */
+.chart-resize { height: 12px; margin-top: .15rem; cursor: ns-resize; touch-action: none; }
+.chart-resize::after {
+  content: ''; display: block; width: 44px; height: 4px; margin: 4px auto 0;
+  border-radius: 2px; background: var(--panel-edge);
+}
+.chart-resize:hover::after { background: var(--muted); }
+
+.reset-layout {
+  background: transparent; color: var(--muted);
+  border: 1px solid var(--panel-edge); border-radius: 6px;
+  padding: .3rem .7rem; font: inherit; font-size: .8rem; cursor: pointer;
+}
+.reset-layout:hover { color: var(--text); }
+
+/* Single column: spans and drag affordances are meaningless. */
+@media (max-width: 900px) {
+  .panel.span-2 { grid-column: auto; }
+  .chart-resize { display: none; }
+}

@@ -51,6 +51,7 @@ runtime: it never starts, stops, or reloads models.
 | 7.4 | Process mgmt | systemd units; no new containers for the dashboard |
 | 7.5 | Logging | stdout → journald (rotation via journald); `Restart=on-failure` with start-limit backoff |
 | 7.6 | Backups | None — 7 days of telemetry is disposable |
+| 7.7 | Panel layout | Panel order / span / chart height are browser-local (`localStorage` key `halo-dashboard-layout`); the backend stays strictly read-only (ahd-4g6) |
 | 8.1 | Tests | Unit tests for collectors + API contract tests; manual smoke checklist; no browser e2e in v1 |
 | 8.2 | CI | Local pre-commit + pytest only; no hosted CI |
 | 8.3 | Performance | Relaxed: API p95 < 100 ms, dashboard usable < 2 s, collector overhead unmeasured |

@@ -29,6 +29,11 @@ Live capture of the dashboard — all six panels, 1 h window.
 Each panel shows a live gauge plus a history chart with 1h / 6h / 24h / 7d
 windows (older points are downsampled to per-minute means).
 
+Panels are user-arrangeable: drag the ⠿ grip (or focus it and press Alt+arrow)
+to reorder, ⇔ toggles half/full width, and dragging the handle under a chart
+resizes it. The layout is remembered per browser (localStorage); "reset
+layout" in the top bar restores the defaults. The backend stays read-only.
+
 ### Panels
 
 **Memory** — unified-memory used/total, model allocation, GTT footprint,

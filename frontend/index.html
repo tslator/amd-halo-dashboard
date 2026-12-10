@@ -18,14 +18,16 @@
       <button type="button" data-window="24h">24h</button>
       <button type="button" data-window="7d">7d</button>
     </div>
+    <button type="button" id="reset-layout" class="reset-layout"
+            title="Reset panels to default order and size">reset layout</button>
   </div>
 </header>
 
-<main class="grid">
+<main class="grid" id="grid">
 
   <!-- ── Memory panel ─────────────────────────────────────────────── -->
   <section class="panel" id="memory-panel" aria-labelledby="memory-title">
-    <div class="panel-head">
+    <div class="panel-head" id="memory-head">
       <h2 id="memory-title">Memory <span class="tag">unified</span></h2>
       <span class="last-updated" id="memory-updated">waiting for first reading…</span>
     </div>
@@ -52,7 +54,7 @@
         </dl>
       </div>
 
-      <div class="chart-box">
+      <div class="chart-box" id="mem-chart-box">
         <canvas id="mem-chart" aria-label="Memory history chart"></canvas>
       </div>
       <div class="chart-note" id="mem-history-note"></div>
@@ -61,7 +63,7 @@
 
   <!-- ── CPU panel ────────────────────────────────────────────────── -->
   <section class="panel" id="cpu-panel" aria-labelledby="cpu-title">
-    <div class="panel-head">
+    <div class="panel-head" id="cpu-head">
       <h2 id="cpu-title">CPU <span class="tag">system</span></h2>
       <span class="last-updated" id="cpu-updated">waiting for first reading…</span>
     </div>
@@ -86,7 +88,7 @@
 
       <div class="core-strip" id="cpu-strip" aria-label="Per-core utilization"></div>
 
-      <div class="chart-box">
+      <div class="chart-box" id="cpu-chart-box">
         <canvas id="cpu-chart" aria-label="CPU history chart"></canvas>
       </div>
       <div class="chart-note" id="cpu-history-note"></div>
@@ -95,7 +97,7 @@
 
   <!-- ── Temperature panel ────────────────────────────────────────── -->
   <section class="panel" id="temp-panel" aria-labelledby="temp-title">
-    <div class="panel-head">
+    <div class="panel-head" id="temp-head">
       <h2 id="temp-title">Temperature <span class="tag">hwmon</span></h2>
       <span class="last-updated" id="temp-updated">waiting for first reading…</span>
     </div>
@@ -117,7 +119,7 @@
         </div>
       </div>
 
-      <div class="chart-box">
+      <div class="chart-box" id="temp-chart-box">
         <canvas id="temp-chart" aria-label="Temperature history chart"></canvas>
       </div>
       <div class="chart-note" id="temp-history-note"></div>
@@ -126,7 +128,7 @@
 
   <!-- ── Power panel ──────────────────────────────────────────────── -->
   <section class="panel" id="power-panel" aria-labelledby="power-title">
-    <div class="panel-head">
+    <div class="panel-head" id="power-head">
       <h2 id="power-title">Power <span class="tag">package</span></h2>
       <span class="last-updated" id="power-updated">waiting for first reading…</span>
     </div>
@@ -143,7 +145,7 @@
         <span>hwmon source</span><span id="power-source">—</span>
       </div>
 
-      <div class="chart-box">
+      <div class="chart-box" id="power-chart-box">
         <canvas id="power-chart" aria-label="Package power history chart"></canvas>
       </div>
       <div class="chart-note" id="power-history-note"></div>
@@ -152,7 +154,7 @@
 
   <!-- ── Disk panel ───────────────────────────────────────────────── -->
   <section class="panel" id="disk-panel" aria-labelledby="disk-title">
-    <div class="panel-head">
+    <div class="panel-head" id="disk-head">
       <h2 id="disk-title">Disk <span class="tag">block I/O</span></h2>
       <span class="last-updated" id="disk-updated">waiting for first reading…</span>
     </div>
@@ -186,7 +188,7 @@
         </div>
       </div>
 
-      <div class="chart-box">
+      <div class="chart-box" id="disk-chart-box">
         <canvas id="disk-chart" aria-label="Disk throughput and utilization history chart"></canvas>
       </div>
       <div class="chart-note" id="disk-history-note"></div>
@@ -195,7 +197,7 @@
 
   <!-- ── Inference panel ──────────────────────────────────────────── -->
   <section class="panel" id="inference-panel" aria-labelledby="inference-title">
-    <div class="panel-head">
+    <div class="panel-head" id="inference-head">
       <h2 id="inference-title">Inference <span class="tag">Halogen</span></h2>
       <span class="last-updated" id="inference-updated">waiting for first reading…</span>
     </div>
@@ -238,7 +240,7 @@
         </div>
       </div>
 
-      <div class="chart-box">
+      <div class="chart-box" id="inf-chart-box">
         <canvas id="inf-chart" aria-label="Inference throughput history chart"></canvas>
       </div>
       <div class="chart-note" id="inf-history-note"></div>

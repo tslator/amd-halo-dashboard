@@ -241,6 +241,238 @@ function initWindowSelector() {
   });
 }
 
+// ── Panel layout: order, span, chart height (ahd-4g6) ──────────────────────
+// Layout state is browser-local (localStorage) — the backend stays read-only.
+// The pure functions (parseLayout/applyLayout) are unit-tested in
+// frontend/tests; DOM wiring (drag, resize) is manual-smoke only (decision 8.1).
+const LAYOUT_KEY = 'halo-dashboard-layout';
+const PANEL_ORDER_DEFAULT = ['memory', 'cpu', 'temperature', 'power', 'disk', 'inference'];
+const CHART_H_DEFAULT = 240;   // keep in sync with .chart-box in styles.css
+const CHART_H_MIN = 120;
+const CHART_H_MAX = 900;
+
+const chartBoxes = {
+  memory: $('mem-chart-box'), cpu: $('cpu-chart-box'), temperature: $('temp-chart-box'),
+  power: $('power-chart-box'), disk: $('disk-chart-box'), inference: $('inf-chart-box'),
+};
+const panelHeads = {
+  memory: $('memory-head'), cpu: $('cpu-head'), temperature: $('temp-head'),
+  power: $('power-head'), disk: $('disk-head'), inference: $('inference-head'),
+};
+
+const clampChartH = (h) => Math.min(CHART_H_MAX, Math.max(CHART_H_MIN, Math.round(h)));
+
+function defaultLayout() {
+  return { order: PANEL_ORDER_DEFAULT.slice(), sizes: {} };
+}
+
+/** Parse persisted JSON into a validated layout: unknown panel ids dropped,
+ *  missing panels appended in default order, values clamped. Never throws. */
+function parseLayout(raw) {
+  let obj = null;
+  try { obj = typeof raw === 'string' ? JSON.parse(raw) : null; } catch { obj = null; }
+  const order = [];
+  if (obj && Array.isArray(obj.order)) {
+    for (const id of obj.order) {
+      if (PANEL_ORDER_DEFAULT.includes(id) && !order.includes(id)) order.push(id);
+    }
+  }
+  for (const id of PANEL_ORDER_DEFAULT) if (!order.includes(id)) order.push(id);
+  const sizes = {};
+  const src = obj && typeof obj.sizes === 'object' && obj.sizes !== null ? obj.sizes : {};
+  for (const id of PANEL_ORDER_DEFAULT) {
+    const s = src[id];
+    if (!s || typeof s !== 'object') continue;
+    const out = {};
+    if (s.span === 2) out.span = 2;
+    if (Number.isFinite(s.chartH)) out.chartH = clampChartH(s.chartH);
+    if (out.span || out.chartH) sizes[id] = out;
+  }
+  return { order, sizes };
+}
+
+/** Push layout state into the DOM: reorder panels (appendChild moves the
+ *  whole node, so Chart instances inside the canvases are untouched),
+ *  toggle full-width spans, apply saved chart heights. */
+function applyLayout(state) {
+  const grid = $('grid');
+  for (const name of state.order) {
+    const el = panels[name].panel;
+    grid.appendChild(el);
+    const s = state.sizes[name] || {};
+    el.classList.toggle('span-2', s.span === 2);
+    chartBoxes[name].style.height = `${s.chartH ?? CHART_H_DEFAULT}px`;
+  }
+}
+
+let layout = defaultLayout();
+
+function saveLayout() {
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* private mode */ }
+}
+
+function loadLayout() {
+  let raw = null;
+  try { raw = localStorage.getItem(LAYOUT_KEY); } catch { raw = null; }
+  layout = parseLayout(raw);
+  applyLayout(layout);
+}
+
+function resetLayout() {
+  try { localStorage.removeItem(LAYOUT_KEY); } catch { /* ignore */ }
+  layout = defaultLayout();
+  applyLayout(layout);
+}
+
+/** Replace the panel order, apply to the DOM, persist. */
+function setPanelOrder(order) {
+  layout.order = order;
+  applyLayout(layout);
+  saveLayout();
+}
+
+/** Keyboard move: shift a panel delta positions in the order. */
+function nudgePanel(name, delta) {
+  const order = layout.order.slice();
+  const i = order.indexOf(name);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  order.splice(i, 1);
+  order.splice(j, 0, name);
+  setPanelOrder(order);
+}
+
+/** Drag-drop move: insert `dragged` before/after `target` in the order. */
+function placePanel(dragged, target, before) {
+  if (dragged === target) return;
+  const order = layout.order.filter((n) => n !== dragged);
+  const idx = order.indexOf(target);
+  if (idx < 0) return;
+  order.splice(before ? idx : idx + 1, 0, dragged);
+  setPanelOrder(order);
+}
+
+/** Flip a panel between half-width and full-width (span 2). */
+function setPanelSpan(name) {
+  const cur = { ...(layout.sizes[name] || {}) };
+  if (cur.span === 2) delete cur.span; else cur.span = 2;
+  if (Object.keys(cur).length) layout.sizes[name] = cur; else delete layout.sizes[name];
+  applyLayout(layout);
+  saveLayout();
+}
+
+/** Persisted chart-box height (clamped); also applies it immediately. */
+function setChartHeight(name, h) {
+  const cur = { ...(layout.sizes[name] || {}) };
+  cur.chartH = clampChartH(h);
+  layout.sizes[name] = cur;
+  chartBoxes[name].style.height = `${cur.chartH}px`;
+  saveLayout();
+}
+
+// ── Layout controls: grip, span toggle, chart resize handle (ahd-4g6) ──────
+// Built in JS (no inline handlers, decision 7.3). The grip is the drag
+// source; panels are drop targets. Alt+arrow on a focused grip is the
+// keyboard equivalent.
+let dragName = null; // panel name currently being dragged, or null
+
+function makeTool(cls, label, glyph) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.classList.add(cls);
+  b.setAttribute('aria-label', label);
+  b.title = label;
+  b.textContent = glyph;
+  return b;
+}
+
+function initLayoutControls() {
+  for (const name of PANEL_ORDER_DEFAULT) {
+    const panelEl = panels[name].panel;
+    const head = panelHeads[name];
+    const box = chartBoxes[name];
+
+    const tools = document.createElement('div');
+    tools.classList.add('panel-tools');
+    const grip = makeTool('grip', `Move ${name} panel (drag, or Alt+arrow keys)`, '⠿');
+    grip.draggable = true;
+    const spanBtn = makeTool('span-toggle', `Toggle full width for ${name} panel`, '⇔');
+    tools.appendChild(grip);
+    tools.appendChild(spanBtn);
+    head.appendChild(tools);
+
+    const handle = document.createElement('div');
+    handle.classList.add('chart-resize');
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-label', `Resize ${name} history chart`);
+    panelEl.appendChild(handle);
+
+    spanBtn.addEventListener('click', () => setPanelSpan(name));
+
+    // ── HTML5 drag & drop ───────────────────────────────────────────────
+    grip.addEventListener('dragstart', (ev) => {
+      dragName = name;
+      panelEl.classList.add('dragging');
+      const dt = ev.dataTransfer;
+      if (dt) {
+        dt.effectAllowed = 'move';
+        try { dt.setData('text/plain', name); } catch { /* older engines */ }
+        if (typeof dt.setDragImage === 'function') dt.setDragImage(panelEl, 20, 20);
+      }
+    });
+    grip.addEventListener('dragend', () => {
+      dragName = null;
+      panelEl.classList.remove('dragging');
+      for (const n of PANEL_ORDER_DEFAULT) panels[n].panel.classList.remove('drop-target');
+    });
+    panelEl.addEventListener('dragover', (ev) => {
+      if (!dragName || dragName === name) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+      panelEl.classList.add('drop-target');
+    });
+    panelEl.addEventListener('dragleave', () => panelEl.classList.remove('drop-target'));
+    panelEl.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      panelEl.classList.remove('drop-target');
+      if (!dragName || dragName === name) return;
+      // Dragging "up" the order inserts before the target, dragging "down"
+      // inserts after — the intuitive grid-reorder heuristic.
+      const before = layout.order.indexOf(dragName) > layout.order.indexOf(name);
+      placePanel(dragName, name, before);
+    });
+
+    // ── keyboard move: Alt+arrow on the focused grip ────────────────────
+    grip.addEventListener('keydown', (ev) => {
+      if (!ev.altKey) return;
+      const delta = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[ev.key];
+      if (delta === undefined) return;
+      ev.preventDefault();
+      nudgePanel(name, delta);
+    });
+
+    // ── chart-height drag: pointer events on the handle ─────────────────
+    handle.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      if (typeof handle.setPointerCapture === 'function') handle.setPointerCapture(ev.pointerId);
+      const startY = ev.clientY;
+      const startH = parseFloat(box.style.height) || CHART_H_DEFAULT;
+      const move = (e) => {
+        box.style.height = `${clampChartH(startH + (e.clientY - startY))}px`;
+      };
+      const up = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        setChartHeight(name, parseFloat(box.style.height) || CHART_H_DEFAULT);
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+    });
+  }
+}
+
 // ── Charts (Chart.js, vendored) ─────────────────────────────────────────────
 Chart.defaults.color = '#8b98a8';
 Chart.defaults.borderColor = 'rgba(255,255,255,0.07)';
@@ -925,6 +1157,9 @@ document.addEventListener('visibilitychange', () => {
 $('api-base').textContent = API_BASE;
 setTransport('stream');
 initWindowSelector();
+loadLayout();            // ahd-4g6: before initCharts so saved chart heights apply first
+initLayoutControls();
 initCharts();
+$('reset-layout').addEventListener('click', resetLayout);
 stream.start();
 historyLoop();
