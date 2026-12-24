@@ -1,0 +1,12 @@
+{
+  "name": "halo-dashboard-e2e",
+  "private": true,
+  "type": "module",
+  "description": "jsdom end-to-end test: real frontend against a mock of the API contract",
+  "scripts": {
+    "test": "node e2e.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  }
+}

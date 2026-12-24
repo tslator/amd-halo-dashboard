@@ -107,33 +107,33 @@ async function fetchJSON(path) {
 const panels = {
   memory: {
     panel: $('memory-panel'), banner: $('memory-banner'), updated: $('memory-updated'),
-    render: () => renderMemoryData(),
+    render: () => { renderMemoryData(); renderRings('memory'); },
     historyNote: $('mem-history-note'),
   },
   cpu: {
     panel: $('cpu-panel'), banner: $('cpu-banner'), updated: $('cpu-updated'),
-    render: () => renderCpuData(),
+    render: () => { renderCpuData(); renderRings('cpu'); },
     historyNote: $('cpu-history-note'),
   },
   temperature: {
     panel: $('temp-panel'), banner: $('temp-banner'), updated: $('temp-updated'),
-    render: () => renderTempData(),
+    render: () => { renderTempData(); renderRings('temperature'); },
     historyNote: $('temp-history-note'),
     route: 'temp', // REST path segment differs from the source name (ahd-88y.5)
   },
   power: {
     panel: $('power-panel'), banner: $('power-banner'), updated: $('power-updated'),
-    render: () => renderPowerData(),
+    render: () => { renderPowerData(); renderRings('power'); },
     historyNote: $('power-history-note'),
   },
   disk: {
     panel: $('disk-panel'), banner: $('disk-banner'), updated: $('disk-updated'),
-    render: () => renderDiskData(),
+    render: () => { renderDiskData(); renderRings('disk'); },
     historyNote: $('disk-history-note'),
   },
   inference: {
     panel: $('inference-panel'), banner: $('inference-banner'), updated: $('inference-updated'),
-    render: () => renderInferenceData(),
+    render: () => { renderInferenceData(); renderRings('inference'); },
     historyNote: $('inf-history-note'),
   },
 };
@@ -251,13 +251,33 @@ const CHART_H_DEFAULT = 240;   // keep in sync with .chart-box in styles.css
 const CHART_H_MIN = 120;
 const CHART_H_MAX = 900;
 
+// Per-panel display modes (ahd-gmc): graph = Chart.js history (default),
+// gauge = one SVG ring per metric + the usual readouts, compact = the panel's
+// metrics as concentric rings with a center readout (mockups
+// docs/screenshots/guages-*.svg). Mode is browser-local like the rest of the
+// layout; the backend never sees it.
+const DISPLAY_MODES = ['graph', 'gauge', 'compact'];
+const DISPLAY_GLYPHS = { graph: '∿', gauge: '◔', compact: '◎' };
+const DISPLAY_NAMES = { graph: 'history graph', gauge: 'ring gauges', compact: 'concentric rings' };
+
 const chartBoxes = {
   memory: $('mem-chart-box'), cpu: $('cpu-chart-box'), temperature: $('temp-chart-box'),
   power: $('power-chart-box'), disk: $('disk-chart-box'), inference: $('inf-chart-box'),
 };
+const ringsBoxes = {
+  memory: $('mem-rings'), cpu: $('cpu-rings'), temperature: $('temp-rings'),
+  power: $('power-rings'), disk: $('disk-rings'), inference: $('inf-rings'),
+};
 const panelHeads = {
   memory: $('memory-head'), cpu: $('cpu-head'), temperature: $('temp-head'),
   power: $('power-head'), disk: $('disk-head'), inference: $('inference-head'),
+};
+// Filled by initLayoutControls(); applyLayout keeps glyphs in sync.
+const displayBtns = {};
+
+const displayOf = (name) => {
+  const s = layout.sizes[name];
+  return s && DISPLAY_MODES.includes(s.display) ? s.display : 'graph';
 };
 
 const clampChartH = (h) => Math.min(CHART_H_MAX, Math.max(CHART_H_MIN, Math.round(h)));
@@ -286,14 +306,16 @@ function parseLayout(raw) {
     const out = {};
     if (s.span === 2) out.span = 2;
     if (Number.isFinite(s.chartH)) out.chartH = clampChartH(s.chartH);
-    if (out.span || out.chartH) sizes[id] = out;
+    if (DISPLAY_MODES.includes(s.display)) out.display = s.display;
+    if (out.span || out.chartH || out.display) sizes[id] = out;
   }
   return { order, sizes };
 }
 
 /** Push layout state into the DOM: reorder panels (appendChild moves the
  *  whole node, so Chart instances inside the canvases are untouched),
- *  toggle full-width spans, apply saved chart heights. */
+ *  toggle full-width spans, apply saved chart heights, set the display mode
+ *  (CSS attribute selectors do the actual show/hide per mode). */
 function applyLayout(state) {
   const grid = $('grid');
   for (const name of state.order) {
@@ -302,6 +324,15 @@ function applyLayout(state) {
     const s = state.sizes[name] || {};
     el.classList.toggle('span-2', s.span === 2);
     chartBoxes[name].style.height = `${s.chartH ?? CHART_H_DEFAULT}px`;
+    const mode = DISPLAY_MODES.includes(s.display) ? s.display : 'graph';
+    el.dataset.display = mode;
+    const btn = displayBtns[name];
+    if (btn) {
+      btn.textContent = DISPLAY_GLYPHS[mode];
+      const label = `Display: ${DISPLAY_NAMES[mode]} — click for ${DISPLAY_NAMES[DISPLAY_MODES[(DISPLAY_MODES.indexOf(mode) + 1) % DISPLAY_MODES.length]]}`;
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+    }
   }
 }
 
@@ -370,6 +401,16 @@ function setChartHeight(name, h) {
   saveLayout();
 }
 
+/** Cycle a panel graph → gauge → compact → graph; persist and redraw rings. */
+function cycleDisplay(name) {
+  const cur = { ...(layout.sizes[name] || {}) };
+  cur.display = DISPLAY_MODES[(DISPLAY_MODES.indexOf(displayOf(name)) + 1) % DISPLAY_MODES.length];
+  layout.sizes[name] = cur;
+  applyLayout(layout);
+  saveLayout();
+  renderRings(name);
+}
+
 // ── Layout controls: grip, span toggle, chart resize handle (ahd-4g6) ──────
 // Built in JS (no inline handlers, decision 7.3). The grip is the drag
 // source; panels are drop targets. Alt+arrow on a focused grip is the
@@ -397,9 +438,13 @@ function initLayoutControls() {
     const grip = makeTool('grip', `Move ${name} panel (drag, or Alt+arrow keys)`, '⠿');
     grip.draggable = true;
     const spanBtn = makeTool('span-toggle', `Toggle full width for ${name} panel`, '⇔');
+    const dispBtn = makeTool('display-mode', `Display: ${DISPLAY_NAMES[displayOf(name)]}`, DISPLAY_GLYPHS[displayOf(name)]);
     tools.appendChild(grip);
     tools.appendChild(spanBtn);
+    tools.appendChild(dispBtn);
+    displayBtns[name] = dispBtn;
     head.appendChild(tools);
+    applyLayout(layout); // sync the new button's glyph/title with the stored mode
 
     const handle = document.createElement('div');
     handle.classList.add('chart-resize');
@@ -408,6 +453,7 @@ function initLayoutControls() {
     panelEl.appendChild(handle);
 
     spanBtn.addEventListener('click', () => setPanelSpan(name));
+    dispBtn.addEventListener('click', () => cycleDisplay(name));
 
     // ── HTML5 drag & drop ───────────────────────────────────────────────
     grip.addEventListener('dragstart', (ev) => {
@@ -695,6 +741,207 @@ function updateHistoryChart(name, result) {
     chart.data.datasets[2].data = pts.map((pt) => pt.kv_cache_usage_ratio ?? null);
   }
   chart.update('none');
+}
+
+// ── Ring renderer + per-panel gauge specs (ahd-gmc) ─────────────────────────
+// Hand-built SVG (no library): background track circle + a dasharray
+// foreground arc rotated to 12 o'clock — the technique in
+// docs/screenshots/guages-1/2/3.svg. ringsSvg() is a pure string builder so
+// the geometry is unit-testable; renderRings() only injects it.
+const RING_COLORS = {
+  track: '#29313a', blue: '#4da3ff', green: '#3fb97f',
+  amber: '#e0a63d', red: '#e05d6f', purple: '#8b6fc8',
+};
+const RING_TEXT = '#dbe2ea';
+const RING_SUBTEXT = '#8b98a8';
+
+// Fixed caps for metrics without a natural maximum (docs/display-modes-plan.md):
+// one documented constant per unit, easy to tune after on-device use.
+const GAUGE_CAPS = {
+  temp_c: 95, power_w: 120, disk_mbps: 500, prompt_tps: 4000, gen_tps: 100,
+};
+
+const escXml = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Ring fill fraction 0..1; null/invalid values or a non-positive max -> 0. */
+function ringArc(value, max) {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return 0;
+  return Math.min(1, Math.max(0, value / max));
+}
+
+/** Threshold colouring: absolute warn/bad values on the metric's own scale. */
+function ringColor(spec) {
+  const v = spec.value;
+  if (!Number.isFinite(v)) return spec.color ?? RING_COLORS.blue;
+  if (spec.bad != null && v >= spec.bad) return RING_COLORS.red;
+  if (spec.warn != null && v >= spec.warn) return RING_COLORS.amber;
+  return spec.color ?? RING_COLORS.blue;
+}
+
+/** Build the <svg> for {rings:[{value,max,warn,bad,color,label,text}],
+ *  center:[{text,size,fill,weight}]}. Outer ring first, then inward. */
+function ringsSvg(spec, size = 180) {
+  const rings = spec.rings;
+  const n = rings.length;
+  const thickness = Math.max(8, 13 - n);
+  const gap = 4;
+  const c = size / 2;
+  const outer = c - thickness / 2 - 2;
+  const parts = [];
+  rings.forEach((ring, i) => {
+    const r = outer - i * (thickness + gap);
+    if (r <= thickness) return; // panel too crowded for its rings: drop the innermost
+    const circ = 2 * Math.PI * r;
+    const frac = ringArc(ring.value, ring.max);
+    const track = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${RING_COLORS.track}" stroke-width="${thickness}"/>`;
+    const arc = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${ringColor(ring)}" `
+      + `stroke-width="${thickness}" stroke-linecap="round" `
+      + `stroke-dasharray="${(frac * circ).toFixed(1)} ${circ.toFixed(1)}" `
+      + `transform="rotate(-90 ${c} ${c})"/>`;
+    parts.push(track, arc);
+  });
+  const center = spec.center ?? [];
+  center.forEach((ln, i) => {
+    const y = c + (i - (center.length - 1) / 2) * (ln.size + 4) + ln.size * 0.35;
+    parts.push(`<text x="${c}" y="${y.toFixed(1)}" text-anchor="middle" fill="${ln.fill ?? RING_TEXT}" `
+      + `font-size="${ln.size}" font-weight="${ln.weight ?? 500}">${escXml(ln.text)}</text>`);
+  });
+  const aria = rings.map((r) => `${r.label}: ${r.text ?? '—'}`).join(', ');
+  return `<svg viewBox="0 0 ${size} ${size}" role="img" aria-label="${escXml(aria)}">`
+    + parts.join('') + '</svg>';
+}
+
+/** Per-panel ring specs read from the last good snapshot (ahd-e0h).
+ *  Nulls render as empty rings + em-dash text, mirroring the tile rules. */
+function gaugeSpec(name) {
+  const d = latest[name];
+  if (!d) return { rings: [], center: [{ text: '—', size: 22, fill: RING_SUBTEXT }] };
+  if (name === 'memory') {
+    const total = Number.isFinite(d.total_bytes) && d.total_bytes > 0 ? d.total_bytes : null;
+    const pct = total != null && Number.isFinite(d.used_bytes) ? (d.used_bytes / total) * 100 : null;
+    return {
+      rings: [
+        { value: d.used_bytes, max: total, warn: total != null ? total * 0.7 : null,
+          bad: total != null ? total * 0.85 : null, color: RING_COLORS.green,
+          label: 'Memory used', text: fmtPct(pct) },
+        { value: d.model_allocated_bytes, max: total, color: RING_COLORS.blue,
+          label: 'Model allocated', text: fmtBytes(d.model_allocated_bytes) },
+        { value: d.gtt_used_bytes,
+          max: Number.isFinite(d.gtt_total_bytes) && d.gtt_total_bytes > 0 ? d.gtt_total_bytes : null,
+          color: RING_COLORS.purple, label: 'GTT mapped', text: fmtBytes(d.gtt_used_bytes) },
+      ],
+      center: [
+        { text: pct == null ? '—' : `${pct.toFixed(0)}%`, size: 26 },
+        { text: 'MEMORY', size: 10, fill: RING_SUBTEXT },
+      ],
+    };
+  }
+  if (name === 'cpu') {
+    const pct = Number.isFinite(d.total_pct) ? d.total_pct : null;
+    const cores = Number.isFinite(d.core_count) && d.core_count > 0 ? d.core_count : null;
+    const loadPct = cores != null && Number.isFinite(d.loadavg_1m)
+      ? Math.min(100, (d.loadavg_1m / cores) * 100) : null;
+    const freqMax = Number.isFinite(d.freq_max_mhz) && d.freq_max_mhz > 0 ? d.freq_max_mhz : null;
+    return {
+      rings: [
+        { value: pct, max: 100, warn: 70, bad: 85, color: RING_COLORS.green,
+          label: 'CPU total', text: fmtPct(pct) },
+        { value: loadPct, max: 100, warn: 70, bad: 85, color: RING_COLORS.amber,
+          label: 'Load avg 1m', text: fmtNum(d.loadavg_1m, 2) },
+        { value: d.freq_avg_mhz, max: freqMax, color: RING_COLORS.purple,
+          label: 'Freq avg', text: freqMax == null ? '—' : `${fmtNum(d.freq_avg_mhz, 0)} MHz` },
+      ],
+      center: [
+        { text: pct == null ? '—' : `${pct.toFixed(0)}%`, size: 26 },
+        { text: 'CPU', size: 10, fill: RING_SUBTEXT },
+      ],
+    };
+  }
+  if (name === 'temperature') {
+    const temp = (v, label, color) => ({ value: v, max: GAUGE_CAPS.temp_c, warn: 80, bad: 90,
+      color, label, text: fmtDegC(v) });
+    return {
+      rings: [
+        temp(d.cpu_temp_c, 'CPU (Tctl)', RING_COLORS.red),
+        temp(d.gpu_temp_c, 'GPU (edge)', RING_COLORS.blue),
+        temp(d.ssd_temp_c, 'SSD', RING_COLORS.green),
+      ],
+      center: [
+        { text: Number.isFinite(d.cpu_temp_c) ? `${fmtNum(d.cpu_temp_c, 0)}°` : '—', size: 26 },
+        { text: 'TEMP', size: 10, fill: RING_SUBTEXT },
+      ],
+    };
+  }
+  if (name === 'power') {
+    return {
+      rings: [{ value: d.power_w, max: GAUGE_CAPS.power_w, warn: 90, bad: 110,
+        color: RING_COLORS.amber, label: 'Package power', text: fmtW(d.power_w) }],
+      center: [
+        { text: Number.isFinite(d.power_w) ? `${fmtNum(d.power_w, 0)} W` : '—', size: 24 },
+        { text: 'POWER', size: 10, fill: RING_SUBTEXT },
+      ],
+    };
+  }
+  if (name === 'disk') {
+    const read = Number.isFinite(d.read_bytes_per_s) ? d.read_bytes_per_s / 1e6 : null;
+    const write = Number.isFinite(d.write_bytes_per_s) ? d.write_bytes_per_s / 1e6 : null;
+    return {
+      rings: [
+        { value: d.util_pct, max: 100, warn: 70, bad: 85, color: RING_COLORS.amber,
+          label: 'Utilisation', text: fmtPct(d.util_pct) },
+        { value: read, max: GAUGE_CAPS.disk_mbps, color: RING_COLORS.blue,
+          label: 'Read', text: fmtMBs(read) },
+        { value: write, max: GAUGE_CAPS.disk_mbps, color: RING_COLORS.green,
+          label: 'Write', text: fmtMBs(write) },
+      ],
+      center: [
+        { text: fmtPct(d.util_pct, 0), size: 26 },
+        { text: 'DISK', size: 10, fill: RING_SUBTEXT },
+      ],
+    };
+  }
+  // inference: the guages-2.svg layout — throughput / KV / slots rings with
+  // the engine state as center text.
+  const busy = d.status === 'busy';
+  const known = !degraded.inference && (busy || d.status === 'idle');
+  const status = known ? (busy ? 'BUSY' : 'IDLE') : 'UNKNOWN';
+  let ratio = Number.isFinite(d.kv_cache_usage_ratio) ? d.kv_cache_usage_ratio : null;
+  if (ratio == null && Number.isFinite(d.kv_cache_tokens)
+      && Number.isFinite(d.kv_cache_total_tokens) && d.kv_cache_total_tokens > 0) {
+    ratio = d.kv_cache_tokens / d.kv_cache_total_tokens;
+  }
+  const kvPct = ratio == null ? null : ratio * 100;
+  const slots = Number.isFinite(d.slots) && d.slots > 0 ? d.slots : null;
+  const model = d.model ?? '—';
+  return {
+    rings: [
+      { value: d.prompt_tokens_per_s, max: GAUGE_CAPS.prompt_tps, color: RING_COLORS.blue,
+        label: 'Prompt tok/s', text: fmtNum(d.prompt_tokens_per_s, 1) },
+      { value: d.generated_tokens_per_s, max: GAUGE_CAPS.gen_tps, color: RING_COLORS.green,
+        label: 'Generated tok/s', text: fmtNum(d.generated_tokens_per_s, 1) },
+      { value: kvPct, max: 100, warn: 85, bad: 95, color: RING_COLORS.purple,
+        label: 'KV cache', text: fmtPct(kvPct) },
+      { value: d.in_flight, max: slots, color: RING_COLORS.amber,
+        label: 'Slots busy', text: `${fmtInt(d.in_flight)} / ${fmtInt(d.slots)}` },
+    ],
+    center: [
+      { text: status, size: 15, weight: 700,
+        fill: !known ? RING_SUBTEXT : busy ? RING_COLORS.amber : RING_COLORS.green },
+      { text: model.length > 16 ? `${model.slice(0, 15)}…` : model, size: 10, fill: RING_SUBTEXT },
+      { text: `${fmtInt(d.in_flight)} / ${fmtInt(d.slots)} SLOTS`, size: 10, fill: RING_SUBTEXT },
+    ],
+  };
+}
+
+/** Redraw a panel's rings for its current display mode (no-op in graph). */
+function renderRings(name) {
+  const box = ringsBoxes[name];
+  if (displayOf(name) === 'graph') {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = ringsSvg(gaugeSpec(name));
 }
 
 // ── Panel renderers ──────────────────────────────────────────────────────────

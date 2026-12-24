@@ -242,6 +242,29 @@ body {
 .panel.dragging { opacity: .4; }
 .panel.drop-target { outline: 2px dashed var(--accent); outline-offset: 3px; }
 
+/* ── Display modes: graph / gauge / compact (ahd-gmc) ──────────────── */
+/* The mode lives on the panel element as data-display (set by applyLayout);
+   CSS does the show/hide so charts keep their Chart.js instances alive in
+   hidden containers and re-render instantly when a panel returns to graph. */
+.rings-box { display: none; justify-content: center; padding: .4rem 0; }
+.rings-box svg { width: min(100%, 220px); height: auto; }
+.panel[data-display="gauge"] .rings-box,
+.panel[data-display="compact"] .rings-box { display: flex; }
+
+/* History affordances are graph-only: chart, note line, resize handle. */
+.panel[data-display="gauge"] .chart-box,
+.panel[data-display="gauge"] .chart-note,
+.panel[data-display="gauge"] .chart-resize,
+.panel[data-display="compact"] .chart-box,
+.panel[data-display="compact"] .chart-note,
+.panel[data-display="compact"] .chart-resize { display: none; }
+
+/* Compact shows nothing but the concentric rings (banner sits outside
+   .panel-body, so stale/offline messaging keeps working in every mode). */
+.panel[data-display="compact"] .panel-body > :not(.rings-box) { display: none; }
+
+.panel-tools button.display-mode { font-size: .85rem; }
+
 /* Drag handle under each chart: sets .chart-box height (120–900 px). */
 .chart-resize { height: 12px; margin-top: .15rem; cursor: ns-resize; touch-action: none; }
 .chart-resize::after {

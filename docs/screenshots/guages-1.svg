@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 180 180" style="width:min(100%,180px);height:auto;" role="img" aria-label="Prompt throughput: 1,752.2 tokens per second" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="180" height="180"><style>
+:root {
+  
+  --color-text-primary: #E5E7EB;
+  --color-text-secondary: #9CA3AF;
+  --color-text-tertiary: #6B7280;
+  --color-text-info: #60A5FA;
+  --color-text-success: #34D399;
+  --color-text-warning: #FBBF24;
+  --color-text-danger: #F87171;
+  --color-background-primary: #1A1A1A;
+  --color-background-secondary: #262626;
+  --color-background-tertiary: #111111;
+  --color-border-tertiary: rgba(255,255,255,0.15);
+  --color-border-secondary: rgba(255,255,255,0.3);
+  --ramp-purple-bg: #3C3489; --ramp-purple-stroke: #AFA9EC;
+  --ramp-purple-text: #CECBF6; --ramp-purple-sub: #AFA9EC;
+  --ramp-teal-bg: #085041; --ramp-teal-stroke: #5DCAA5;
+  --ramp-teal-text: #9FE1CB; --ramp-teal-sub: #5DCAA5;
+  --ramp-coral-bg: #712B13; --ramp-coral-stroke: #F0997B;
+  --ramp-coral-text: #F5C4B3; --ramp-coral-sub: #F0997B;
+  --ramp-gray-bg: #444441; --ramp-gray-stroke: #B4B2A9;
+  --ramp-gray-text: #D3D1C7; --ramp-gray-sub: #B4B2A9;
+  --ramp-blue-bg: #0C447C; --ramp-blue-stroke: #85B7EB;
+  --ramp-blue-text: #B5D4F4; --ramp-blue-sub: #85B7EB;
+  --ramp-amber-bg: #633806; --ramp-amber-stroke: #EF9F27;
+  --ramp-amber-text: #FAC775; --ramp-amber-sub: #EF9F27;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", Menlo, monospace;
+  --border-radius-md: 8px; --border-radius-lg: 12px;
+}
+* { box-sizing: border-box; margin: 0; font-family: var(--font-sans); }
+html, body { overflow: hidden; min-height: 0 !important; height: auto !important; background: transparent !important; }
+body { color: var(--color-text-primary); line-height: 1.5; }
+button { background: transparent; border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md); padding: 6px 14px; font-size: 13px; color: var(--color-text-primary); cursor: pointer; font-family: var(--font-sans); }
+button:hover { background: var(--color-background-secondary); }
+select { appearance: none; -webkit-appearance: none; background: var(--color-background-secondary); border: 0.5px solid var(--color-border-secondary); border-radius: var(--border-radius-md); padding: 6px 10px; font-size: 13px; color: var(--color-text-primary); font-family: var(--font-sans); }
+.t  { font: 400 14px var(--font-sans); fill: var(--color-text-primary); }
+.ts { font: 400 12px var(--font-sans); fill: var(--color-text-secondary); }
+.th { font: 500 14px var(--font-sans); fill: var(--color-text-primary); }
+.box { fill: var(--color-background-secondary); stroke: var(--color-border-tertiary); }
+.node { cursor: pointer; } .node:hover { opacity: 0.85; }
+.arr { stroke: var(--color-border-secondary); stroke-width: 1.5; fill: none; }
+.leader { stroke: var(--color-text-tertiary); stroke-width: 0.5; stroke-dasharray: 3 2; fill: none; }
+canvas { max-width: 100%; }
+img { max-width: 100%; height: auto; }
+
+:root{--color-text-info:#60A5FA;--ramp-purple-text:#CECBF6;--color-text-warning:#FBBF24;--ramp-gray-stroke:#B4B2A9;--ramp-teal-stroke:#5DCAA5;--ramp-teal-sub:#5DCAA5;--ramp-gray-text:#D3D1C7;--ramp-amber-text:#FAC775;--font-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;--ramp-teal-text:#9FE1CB;--ramp-amber-sub:#EF9F27;--border-radius-md:8px;--ramp-amber-stroke:#EF9F27;--ramp-teal-bg:#085041;--ramp-gray-bg:#444441;--color-background-tertiary:#111111;--ramp-gray-sub:#B4B2A9;--ramp-blue-text:#B5D4F4;--ramp-coral-bg:#712B13;--ramp-purple-bg:#3C3489;--color-text-success:#34D399;--color-text-secondary:#9CA3AF;--ramp-blue-sub:#85B7EB;--ramp-coral-stroke:#F0997B;--color-text-tertiary:#6B7280;--color-border-tertiary:rgba(255,255,255,0.15);--ramp-coral-text:#F5C4B3;--font-mono:"SF Mono", Menlo, monospace;--ramp-amber-bg:#633806;--color-text-danger:#F87171;--color-background-secondary:#262626;--color-border-secondary:rgba(255,255,255,0.3);--ramp-coral-sub:#F0997B;--ramp-blue-bg:#0C447C;--ramp-purple-sub:#AFA9EC;--color-text-primary:#E5E7EB;--color-background-primary:#1A1A1A;--ramp-blue-stroke:#85B7EB;--border-radius-lg:12px;--ramp-purple-stroke:#AFA9EC;}</style><rect x="0" y="0" width="180" height="180" fill="#1A1A1A"/>
+        <circle cx="90" cy="90" r="68" fill="none" stroke="#29313a" stroke-width="12"/>
+        <circle cx="90" cy="90" r="68" fill="none" stroke="#59a6ff" stroke-width="12" stroke-linecap="round" stroke-dasharray="310 427" transform="rotate(-90 90 90)"/>
+        <text x="90" y="81" text-anchor="middle" fill="#e8edf3" font-size="22" font-weight="500" font-family="var(--font-mono)">1,752</text>
+        <text x="90" y="104" text-anchor="middle" fill="#96a2af" font-size="11" font-family="var(--font-mono)">prompt tok/s</text>
+      </svg>

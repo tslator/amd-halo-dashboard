@@ -12,3 +12,6 @@ __pycache__/
 *.pyc
 backend/*.db-wal
 backend/*.db-shm
+
+# Node (e2e test harness)
+node_modules/

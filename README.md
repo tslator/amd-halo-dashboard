@@ -31,8 +31,11 @@ windows (older points are downsampled to per-minute means).
 
 Panels are user-arrangeable: drag the ⠿ grip (or focus it and press Alt+arrow)
 to reorder, ⇔ toggles half/full width, and dragging the handle under a chart
-resizes it. The layout is remembered per browser (localStorage); "reset
-layout" in the top bar restores the defaults. The backend stays read-only.
+resizes it. Each panel also picks its own display type with the ◎ button,
+cycling graph → gauge (one ring per metric) → compact (concentric rings with
+a center readout). The layout is remembered per browser (localStorage);
+"reset layout" in the top bar restores the defaults. The backend stays
+read-only.
 
 ### Panels
 

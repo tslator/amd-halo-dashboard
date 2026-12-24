@@ -52,6 +52,7 @@ runtime: it never starts, stops, or reloads models.
 | 7.5 | Logging | stdout → journald (rotation via journald); `Restart=on-failure` with start-limit backoff |
 | 7.6 | Backups | None — 7 days of telemetry is disposable |
 | 7.7 | Panel layout | Panel order / span / chart height are browser-local (`localStorage` key `halo-dashboard-layout`); the backend stays strictly read-only (ahd-4g6) |
+| 7.8 | Panel display modes | Each panel independently shows `graph` (history chart), `gauge` (one ring per metric + readouts) or `compact` (concentric rings + center text); mode is browser-local in the same layout key. Rings use fixed caps for scale-less metrics — temp 95 °C, power 120 W, disk 500 MB/s, prompt 4000 / generated 100 tok/s — with threshold colouring (warn/bad) as the honest signal; caps live in one `GAUGE_CAPS` table for on-device tuning (ahd-gmc) |
 | 8.1 | Tests | Unit tests for collectors + API contract tests; manual smoke checklist; no browser e2e in v1 |
 | 8.2 | CI | Local pre-commit + pytest only; no hosted CI |
 | 8.3 | Performance | Relaxed: API p95 < 100 ms, dashboard usable < 2 s, collector overhead unmeasured |

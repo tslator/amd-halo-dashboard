@@ -564,9 +564,102 @@ test('layout controls are built into every panel head and body', () => {
     assert.ok(tools, `${name}: panel-tools appended to head`);
     assert.ok(tools.children.some((c) => c.classList.contains('grip')), `${name}: grip`);
     assert.ok(tools.children.some((c) => c.classList.contains('span-toggle')), `${name}: span toggle`);
+    assert.ok(tools.children.some((c) => c.classList.contains('display-mode')), `${name}: display-mode cycle`);
     const panel = ctx.el(PANEL_DOM_IDS[name]);
     assert.ok(panel.children.some((c) => c.classList.contains('chart-resize')), `${name}: resize handle`);
   }
+});
+
+// ── Display modes: graph / gauge / compact (ahd-gmc) ──────────────────────────
+
+test('parseLayout validates the display field', () => {
+  const ctx = makeContext();
+  const fixed = ctx.parseLayout(JSON.stringify({
+    sizes: {
+      memory: { display: 'gauge' },
+      cpu: { display: 'pie' },                 // unknown mode -> dropped
+      power: { display: 'compact', span: 2 },
+      disk: { display: 42 },                   // non-string -> dropped
+    },
+  }));
+  assert.deepEqual({ ...fixed.sizes.memory }, { display: 'gauge' });
+  assert.equal(fixed.sizes.cpu, undefined);
+  assert.deepEqual({ ...fixed.sizes.power }, { display: 'compact', span: 2 });
+  assert.equal(fixed.sizes.disk, undefined);
+});
+
+test('boot applies display modes: default graph, restored from storage', () => {
+  const ctx = makeContext({
+    layout: JSON.stringify({ sizes: { cpu: { display: 'compact' } } }),
+  });
+  assert.equal(ctx.el('cpu-panel').dataset.display, 'compact');
+  assert.equal(ctx.el('memory-panel').dataset.display, 'graph');
+});
+
+test('cycleDisplay cycles graph -> gauge -> compact -> graph and persists', () => {
+  const ctx = makeContext();
+  assert.equal(ctx.el('power-panel').dataset.display, 'graph');
+  ctx.cycleDisplay('power');
+  assert.equal(ctx.el('power-panel').dataset.display, 'gauge');
+  assert.equal(JSON.parse(ctx.storage.get('halo-dashboard-layout')).sizes.power.display, 'gauge');
+  ctx.cycleDisplay('power');
+  assert.equal(ctx.el('power-panel').dataset.display, 'compact');
+  ctx.cycleDisplay('power');
+  assert.equal(ctx.el('power-panel').dataset.display, 'graph');
+});
+
+test('ringArc clamps to 0..1 and treats invalid input as empty', () => {
+  const ctx = makeContext();
+  assert.equal(ctx.ringArc(50, 100), 0.5);
+  assert.equal(ctx.ringArc(-5, 100), 0);
+  assert.equal(ctx.ringArc(150, 100), 1);
+  assert.equal(ctx.ringArc(null, 100), 0);
+  assert.equal(ctx.ringArc(10, 0), 0);
+  assert.equal(ctx.ringArc(10, Number.NaN), 0);
+});
+
+test('ringsSvg draws track + arc geometry and escapes text', () => {
+  const ctx = makeContext();
+  const svg = ctx.ringsSvg({
+    rings: [{ value: 25, max: 100, color: '#3fb97f', label: 'X', text: '25%' }],
+    center: [{ text: '<script>&"', size: 20 }],
+  }, 180);
+  assert.match(svg, /^<svg viewBox="0 0 180 180"/);
+  // one ring: thickness 12, r = 90 - 6 - 2 = 82, circ = 515.2; quarter fill = 128.8
+  assert.match(svg, /stroke-dasharray="128\.8 515\.2"/);
+  assert.match(svg, /transform="rotate\(-90 90 90\)"/);
+  assert.match(svg, /aria-label="X: 25%"/);
+  assert.ok(!svg.includes('<script'), 'center text must be escaped');
+  assert.match(svg, /&lt;script&gt;&amp;&quot;/);
+});
+
+test('snapshot renders rings only outside graph mode', () => {
+  const ctx = makeContext();
+  ctx.applySnapshot('temperature', envelope('temperature', {
+    cpu_temp_c: 81, gpu_temp_c: 40, ssd_temp_c: null,
+  }));
+  assert.equal(ctx.el('temp-rings').innerHTML, ''); // graph mode: nothing drawn
+  ctx.cycleDisplay('temperature'); // -> gauge
+  const html = ctx.el('temp-rings').innerHTML;
+  assert.match(html, /^<svg/);
+  assert.match(html, /CPU \(Tctl\): 81 °C/);       // aria summary of ring texts
+  assert.match(html, /stroke="#e0a63d"/);          // 81 °C >= warn 80 -> amber
+  assert.match(html, /stroke="#29313a"/);          // empty SSD ring keeps its track
+});
+
+test('inference rings center the engine state (compact mockup layout)', () => {
+  const ctx = makeContext();
+  ctx.cycleDisplay('inference');
+  ctx.cycleDisplay('inference'); // -> compact
+  ctx.applySnapshot('inference', envelope('inference', {
+    status: 'busy', model: 'Llama-3.3-70B', slots: 4, in_flight: 4, queued: 1,
+    prompt_tokens_per_s: 1752.2, generated_tokens_per_s: 30.5, kv_cache_usage_ratio: 0.913,
+  }));
+  const html = ctx.el('inf-rings').innerHTML;
+  assert.match(html, /BUSY/);
+  assert.match(html, /4 \/ 4 SLOTS/);
+  assert.match(html, /Llama-3\.3-70B/);
+  assert.match(html, /KV cache: 91\.3%/);
 });
 
 // ── helpers ───────────────────────────────────────────────────────────────────
